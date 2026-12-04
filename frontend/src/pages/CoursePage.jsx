@@ -1,3 +1,4 @@
+import StepikLessonImport from '../components/StepikLessonImport';
 import CourseReview from '../components/CourseReview';
 import PublishedReviews from '../components/PublishedReviews';
 import CourseRecommendationsEditor from '../components/CourseRecommendationsEditor';
@@ -32,12 +33,14 @@ const STEP_TYPES = [
     ['sort_count', 'Сортировка'],
     ['match_count', 'Сопоставление'],
     ['table_count', 'Таблицы'],
+    ['number_count', 'Численные задачи'],
 ];
 
 function LessonStepCounts({ lesson, item }) {
-    const hasCounts = STEP_TYPES.every(([field]) => Number.isInteger(item?.[field]));
+    const counts = { number_count: 0, ...item };
+    const hasCounts = STEP_TYPES.every(([field]) => Number.isInteger(counts[field]));
     const total = hasCounts
-        ? STEP_TYPES.reduce((sum, [field]) => sum + item[field], 0)
+        ? STEP_TYPES.reduce((sum, [field]) => sum + counts[field], 0)
         : lesson.block_count;
 
     return (
@@ -47,8 +50,8 @@ function LessonStepCounts({ lesson, item }) {
             ) : (
                 <>
                     {Number.isInteger(total) && <span className="lesson-row__step-count">Шагов: {total}</span>}
-                    {hasCounts ? STEP_TYPES.filter(([field]) => item[field] > 0).map(([field, label]) => (
-                        <span key={field} className="lesson-row__step-count">{label}: {item[field]}</span>
+                    {hasCounts ? STEP_TYPES.filter(([field]) => counts[field] > 0).map(([field, label]) => (
+                        <span key={field} className="lesson-row__step-count">{label}: {counts[field]}</span>
                     )) : <span className="lesson-row__hint">Состав шагов недоступен</span>}
                 </>
             )}
@@ -677,6 +680,10 @@ function CoursePage() {
                     )}
                 </div>
 
+                {isOwner && user.role === 'AUTHOR' && course.is_published === false && (
+                    <StepikLessonImport key={courseId} courseId={courseId}
+                        onImported={lesson => navigate(`/lesson/${lesson.id}/edit/`)} />
+                )}
                 {isOwner && showLessonForm && (
                     <form onSubmit={handleAddLesson} className="inline-form">
                         <input

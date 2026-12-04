@@ -112,6 +112,26 @@ class CourseExportTests(TestCase):
         self.assertNotIn('correct_cells', steps[6]['content'])
         self.assertIsNone(steps[-1]['content'])
 
+    def test_formatted_fill_keeps_layout_and_masks_alternatives_in_learner_exports(self):
+        content = {'template_format': 'html', 'template': '<p><code>result = {{PRIVATE_A|PRIVATE_B}}</code>'
+                   '<br><img src="/media/lesson_images/picture.png" alt="diagram">{{PRIVATE_C}}</p>'}
+        Block.objects.create(lesson=self.last, order_index=2, type='FILL', content=content)
+        manifest, _, steps = self.read_folder(self.export())
+        public = steps[-1]['content']
+        self.assertEqual(public['template_format'], 'html')
+        self.assertEqual(public['template'], content['template'].replace('PRIVATE_A|PRIVATE_B', '').replace('PRIVATE_C', ''))
+        self.assertIn('/media/lesson_images/picture.png', manifest['assets'])
+        archive = BytesParser(policy=policy.default).parsebytes(self.export('mhtml').read_bytes())
+        doc = list(archive.iter_parts())[1].get_content()
+        self.assertNotIn('PRIVATE_', doc)
+        soup = BeautifulSoup(doc, 'html.parser')
+        code = soup.find('code', string='result = ____')
+        self.assertEqual(code.find_next_sibling().name, 'br')
+        self.assertEqual(code.parent.img['alt'], 'diagram')
+        self.assertEqual(code.parent.img.next_sibling, '____')
+        _, _, author_steps = self.read_folder(self.export('folder', '--author-materials'))
+        self.assertEqual(author_steps[-1]['content'], content)
+
     def test_mhtml_offline_resources_and_readable_content(self):
         archive = self.export('mhtml').read_bytes()
         msg = BytesParser(policy=policy.default).parsebytes(archive)

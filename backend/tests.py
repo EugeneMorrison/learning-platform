@@ -536,6 +536,8 @@ class CourseDetailTests(PublicPagesTestCase):
             'columns': [{'id': 'column', 'text': f'{marker}-column'}], 'correct_cells': {'row': ['column']},
             'feedback_correct': f'{marker}-table-correct', 'feedback_incorrect': f'{marker}-table-incorrect',
         })
+        Block.objects.create(lesson=lesson, type='NUMBER', order_index=7, content={
+            'prompt': f'{marker}-number', 'options': [{'answer': '1.23', 'max_error': '0.01'}]})
 
         response = self.client.get(f'/course/{course.slug}/')
         self.assertNotContains(response, marker)
@@ -545,10 +547,11 @@ class CourseDetailTests(PublicPagesTestCase):
         self.assertEqual(response.context['totals']['match_count'], 1)
         self.assertContains(response, 'Таблицы:')
         self.assertEqual(response.context['totals']['table_count'], 1)
+        self.assertEqual(response.context['totals']['number_count'], 1)
         # The outline includes lesson metadata and counts only.
         for row in response.context['lessons']:
             self.assertEqual(
-                set(row), {'title', 'id', 'is_preview', 'text_count', 'quiz_count', 'code_count', 'fill_count', 'sort_count', 'match_count', 'table_count'})
+                set(row), {'title', 'id', 'is_preview', 'text_count', 'quiz_count', 'code_count', 'fill_count', 'sort_count', 'match_count', 'table_count', 'number_count'})
 
     def test_description_is_escaped(self):
         course = self.make_course(
@@ -606,17 +609,19 @@ class CourseDetailTests(PublicPagesTestCase):
     def test_query_count_does_not_grow_with_lessons(self):
         course = self.make_course('Queries')
         url = reverse('course_detail', kwargs={'slug': course.slug})
-        self.make_lesson(course, 'Lesson 1', 1, ['TEXT', 'QUIZ', 'CODE', 'FILL'])
+        types = ['TEXT', 'QUIZ', 'CODE', 'FILL', 'NUMBER']
+        self.make_lesson(course, 'Lesson 1', 1, types)
 
-        # 3 = course + syllabus + the header's "reviews published?" EXISTS check.
-        with self.assertNumQueries(3):
+        # Course, annotated syllabus, header review check, course rating and reviews.
+        with self.assertNumQueries(5):
             self.client.get(url)
 
         for n in range(2, 7):
-            self.make_lesson(course, f'Lesson {n}', n, ['TEXT', 'QUIZ', 'CODE', 'FILL'])
-        with self.assertNumQueries(3):
+            self.make_lesson(course, f'Lesson {n}', n, types)
+        with self.assertNumQueries(5):
             response = self.client.get(url)
         self.assertEqual(len(self.lesson_titles(response)), 6)
+        self.assertEqual(response.context['totals']['number_count'], 6)
 
     def test_empty_syllabus_state(self):
         course = self.make_course('No lessons yet')
@@ -1299,6 +1304,7 @@ class PublicCourseAccessTests(PublicPagesTestCase):
         lesson = Lesson.objects.create(course=course, title='Sample', order_index=1, is_preview=True)
         content = [
             ('TEXT', {'html': '<strong>Welcome</strong>'}),
+            ('NUMBER', {'prompt': 'Enter the decimal', 'options': [{'answer': '932117', 'max_error': '0.00312'}]}),
             ('QUIZ', {'question': 'Choose', 'options': ['First option', 'Second option'], 'explanation': 'PRIVATE'}),
             ('FILL', {'template': 'print({{PRIVATE}})'}),
             ('CODE', {'starter_code': 'import math', 'tests': [
@@ -1313,8 +1319,10 @@ class PublicCourseAccessTests(PublicPagesTestCase):
             Block.objects.create(lesson=lesson, order_index=index, type=kind, content=task)
         response = self.client.get(reverse('lesson_preview', args=[course.slug, lesson.id]))
         for label in ['<strong>Welcome</strong>', 'First option', 'print(____)', 'import math', 'Public output',
-                      'Sort item', 'Left item', 'Right item', 'Row label', 'Column label']:
+                      'Sort item', 'Left item', 'Right item', 'Row label', 'Column label', 'Enter the decimal']:
             self.assertContains(response, label)
+        self.assertNotContains(response, '932117')
+        self.assertNotContains(response, '0.00312')
         self.assertNotContains(response, 'PRIVATE')
         course.price = 0
         course.save()

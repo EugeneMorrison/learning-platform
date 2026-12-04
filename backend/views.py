@@ -33,6 +33,7 @@ BLOCK_COUNTS = [
     ('SORT', 'sort_count'),
     ('MATCH', 'match_count'),
     ('TABLE', 'table_count'),
+    ('NUMBER', 'number_count'),
 ]
 
 

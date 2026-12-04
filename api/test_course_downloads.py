@@ -81,6 +81,8 @@ class DashboardExportTests(TransactionTestCase):
         return async_to_sync(run)()
 
     def test_zip_complete_paid_content_and_author_protection(self):
+        Block.objects.create(lesson=self.course.lessons.get(order_index=2), type='FILL', order_index=3,
+                             content={'template_format': 'html', 'template': '<code>{{KEY_A|KEY_B}}</code>'})
         for private in (False, True):
             with ZipFile(BytesIO(self.download(private=private))) as archive:
                 self.assertIsNone(archive.testzip())
@@ -95,6 +97,9 @@ class DashboardExportTests(TransactionTestCase):
                 self.assertEqual('OFFICIAL' in content, private)
                 self.assertEqual('secret input' in content, private)
                 self.assertNotIn('STUDENT_WORK', content)
+                fill = json.loads(archive.read(names[-1]))['content']
+                self.assertEqual(fill['template_format'], 'html')
+                self.assertEqual(fill['template'], '<code>{{KEY_A|KEY_B}}</code>' if private else '<code>{{}}</code>')
                 self.assertEqual(archive.read(manifest['assets']['/media/picture.png']), b'image-content')
 
     def test_mhtml_paid_content_and_assets(self):
@@ -296,8 +301,9 @@ class DashboardExportTests(TransactionTestCase):
     def test_queue_retirement_preserves_course_and_permission_grants(self):
         from django.db.migrations.executor import MigrationExecutor
         executor = MigrationExecutor(connection)
-        executor.migrate([('api', '0025_course_export_job')])
+        latest = executor.loader.graph.leaf_nodes()
         try:
+            executor.migrate([('api', '0025_course_export_job')])
             apps = executor.loader.project_state([('api', '0025_course_export_job')]).apps
             content_type, _ = apps.get_model('contenttypes', 'ContentType').objects.get_or_create(
                 app_label='api', model='courseexportjob')
@@ -313,4 +319,7 @@ class DashboardExportTests(TransactionTestCase):
             self.assertTrue(Course.objects.filter(pk=self.course.pk).exists())
             self.assertNotIn('api_courseexportjob', connection.introspection.table_names())
         finally:
-            MigrationExecutor(connection).migrate([('api', '0026_retire_course_export_queue')])
+            MigrationExecutor(connection).migrate(latest)
+        self.assertEqual(Progress.objects.get(student=self.student).answer, {'code': 'STUDENT_WORK'})
+        self.assertEqual(Enrollment.objects.get(student=self.student).course_id, self.course.pk)
+        self.assertEqual(self.course.lessons.count(), 2)

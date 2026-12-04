@@ -43,6 +43,7 @@ function StudentProgressPage() {
 
     function renderAnswerBody(answer, blockType) {
         if (!answer) return <em style={{ color: 'var(--color-muted)' }}>пусто</em>;
+        if (blockType === 'NUMBER') return <p>Численный ответ: {answer.number}</p>;
         if (blockType === 'TABLE' && answer.table_snapshot) return <TableGrid rows={answer.table_snapshot.rows}
             columns={answer.table_snapshot.columns} selected={answer.selected} multiple={answer.table_snapshot.multiple_answers} disabled namePrefix="history" />;
         if (blockType === 'MATCH') return <MatchPairs rows={answer.rows || []} html={answer.html} />;
@@ -194,7 +195,9 @@ function StudentProgressPage() {
                     let sortCount = 0;
                     let matchCount = 0;
                     let tableCount = 0;
+                    let numberCount = 0;
                     const typeLabels = lessonTasks.map(block => {
+                        if (block.block_type === 'NUMBER') return `Численная задача ${++numberCount}`;
                         if (block.block_type === 'TABLE') return `Таблица ${++tableCount}`;
                         if (block.block_type === 'MATCH') return `Сопоставление ${++matchCount}`;
                         if (block.block_type === 'SORT') return `Сортировка ${++sortCount}`;

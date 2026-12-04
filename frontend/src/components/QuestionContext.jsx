@@ -1,3 +1,4 @@
+import RichFillTemplate from './RichFillTemplate';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
 import { pycharmDarcula } from './pycharmDarcula';
@@ -80,7 +81,9 @@ function Task({ type, task }) {
         return (
             <>
                 <AuthorHtml html={task.prompt} />
-                <pre className="question-context__template">{task.template.replaceAll('{{}}', '____')}</pre>
+                {task.template_format === 'html'
+                    ? <div className="text-content"><RichFillTemplate template={task.template} renderBlank={() => '____'} /></div>
+                    : <pre className="question-context__template">{task.template.replaceAll('{{}}', '____')}</pre>}
             </>
         );
     }
@@ -107,6 +110,7 @@ function Submission({ type, submission }) {
                     {verdict}
                 </p>
             )}
+            {type === 'NUMBER' && <p>Численный ответ: {submission.number}</p>}
             {type === 'CODE' && <CodeView code={submission.code} />}
             {type === 'TABLE' && submission.table_snapshot && <TableGrid rows={submission.table_snapshot.rows}
                 columns={submission.table_snapshot.columns} selected={submission.selected} multiple={submission.table_snapshot.multiple_answers} disabled namePrefix="question-answer" />}

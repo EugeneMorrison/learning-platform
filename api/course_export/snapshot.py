@@ -10,15 +10,16 @@ from api.models import Block, Course, Lesson
 
 STEP_NAMES = {
     'TEXT': 'text', 'QUIZ': 'choice', 'CODE': 'code', 'FILL': 'fill-blanks',
-    'SORT': 'sorting', 'MATCH': 'matching', 'TABLE': 'table',
+    'SORT': 'sorting', 'MATCH': 'matching', 'TABLE': 'table', 'NUMBER': 'number',
 }
 LEARNER_FIELDS = {
     'TEXT': ('html',),
     'QUIZ': ('question', 'options', 'multiple_answers', 'shuffle_options'),
     'CODE': ('prompt', 'starter_code', 'tests', 'hidden_test_count', 'output_comparison'),
-    'FILL': ('prompt', 'template', 'case_sensitive'),
+    'FILL': ('prompt', 'template', 'template_format', 'case_sensitive', 'blank_options'),
     'SORT': ('prompt', 'items', 'html'),
     'MATCH': ('prompt', 'left', 'right', 'html', 'keep_left_order'),
+    'NUMBER': ('prompt',),
     'TABLE': ('prompt', 'rows', 'columns', 'multiple_answers', 'shuffle_rows', 'shuffle_columns', 'any_answer_correct'),
 }
 

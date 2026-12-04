@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import hljs from 'highlight.js/lib/core';
 import python from 'highlight.js/lib/languages/python';
 import './blocks.css';
@@ -17,10 +17,49 @@ function isHtmlQuestion(q) {
     return /<(p|h[1-6]|ul|ol|li|pre|blockquote|img|table|strong|em|code|div|br)\b/i.test(q || '');
 }
 
-function QuizBlock({ content, blockId, quizRevision, savedProgress, number, onSubmitted, onAsk, discussion }) {
+function QuizBlock(props) {
+    return props.content.sample_size
+        ? <SampledQuiz key={props.blockId + props.quizRevision} {...props} />
+        : <QuizAttempt {...props} />;
+}
+
+function SampledQuiz(props) {
+    const [saved] = useState(() => props.savedProgress?.answer?.quiz_snapshot ? props.savedProgress : null);
+    const [attempt, setAttempt] = useState(0);
+    const [draw, setDraw] = useState(null);
+    const [error, setError] = useState('');
+    const restored = attempt === 0 && saved;
+    const firstDraw = attempt === 0 && props.content.sample_ticket ? props.content : null;
+    const blockId = props.blockId;
+    useEffect(() => {
+        if (restored || firstDraw) return;
+        const controller = new AbortController();
+        api.get(`/blocks/${blockId}/quiz-sample/`, { signal: controller.signal }).then(({ data }) => {
+            if (!controller.signal.aborted) setDraw(data);
+        }).catch(() => {
+            if (!controller.signal.aborted) setError('Не удалось получить варианты ответа.');
+        });
+        return () => controller.abort();
+    }, [blockId, attempt, restored, firstDraw]);
+
+    function nextSample() {
+        setError('');
+        setDraw(null);
+        setAttempt(n => n + 1);
+    }
+    const content = restored ? { ...saved.answer.quiz_snapshot, shuffle_options: false } : firstDraw || draw;
+    if (!content) return error
+        ? <div role="alert">{error} <button onClick={nextSample}>Повторить</button></div>
+        : <p role="status">Загружаем варианты ответа…</p>;
+    return <QuizAttempt key={attempt} {...props} content={content} savedProgress={restored || null}
+        quizRevision={content.quiz_revision || props.quizRevision} onNewSample={nextSample}
+        isPractice={!restored && props.savedProgress?.is_correct === true} />;
+}
+
+function QuizAttempt({ content, blockId, quizRevision, savedProgress, number, onSubmitted, onAsk, discussion, onNewSample, isPractice = false }) {
     // Retain the first saved completion independently of temporary practice.
     const [initial, setInitial] = useState(() => restoreQuiz(content, savedProgress, quizRevision));
-    const [practice, setPractice] = useState(false);
+    const [practice, setPractice] = useState(isPractice);
     const shown = !practice && initial.snapshot ? initial.snapshot : content;
     const multiple = shown.multiple_answers === true;
     const shuffle = content.shuffle_options !== false;
@@ -55,6 +94,7 @@ function QuizBlock({ content, blockId, quizRevision, savedProgress, number, onSu
                     selected,
                     display_order: order.map(option => option.originalIndex),
                     quiz_revision: quizRevision,
+                    ...(content.sample_ticket ? { sample_ticket: content.sample_ticket } : {}),
                 },
             });
             if (res.data.is_correct === true && res.data.recorded) {
@@ -86,6 +126,7 @@ function QuizBlock({ content, blockId, quizRevision, savedProgress, number, onSu
 
     function handleReset() {
         if (checking) return;
+        if (onNewSample) return onNewSample();
         if (initial.result?.isCorrect) setPractice(true);
         // Retry uses today's options, with a different text order when possible.
         // The first saved success remains separate from this practice order.

@@ -184,6 +184,8 @@ def visit_rich_text(kind, content, transform):
     for field in ('prompt', 'question', 'html', 'explanation', 'feedback_correct', 'feedback_incorrect'):
         if isinstance(content.get(field), str):
             content[field] = transform(content[field])
+    if kind == 'FILL' and content.get('template_format') == 'html':
+        content['template'] = transform(content['template'])
     if kind == 'QUIZ':
         content['options'] = [transform(option) for option in content.get('options', [])]
     if kind in ('SORT', 'MATCH') and content.get('html') is True:

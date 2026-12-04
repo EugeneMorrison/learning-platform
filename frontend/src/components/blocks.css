@@ -329,14 +329,14 @@
     margin: var(--space-3) 0;
 }
 
-.text-content table {
+:is(.text-content, .quiz-options) table {
     border-collapse: collapse;
     font-size: var(--text-sm);
     line-height: var(--leading-normal);
 }
 
-.text-content th,
-.text-content td {
+:is(.text-content, .quiz-options) th,
+:is(.text-content, .quiz-options) td {
     padding: var(--space-2) var(--space-3);
     border: var(--border-width) solid var(--color-line);
     vertical-align: top;
@@ -344,7 +344,7 @@
     overflow-wrap: normal; /* a narrow column shouldn't split words mid-letter */
 }
 
-.text-content th {
+:is(.text-content, .quiz-options) th {
     background: var(--color-soft);
     font-weight: var(--weight-bold);
 }
@@ -514,6 +514,16 @@
 .fill-blank {
     font-variant-ligatures: none;
     font-feature-settings: "liga" 0, "calt" 0;
+}
+
+.fill-template.fill-template--rich {
+    font-family: inherit;
+    white-space: normal;
+}
+
+.fill-template--rich img {
+    max-width: 100%;
+    object-fit: contain;
 }
 
 .fill-template {

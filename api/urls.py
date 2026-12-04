@@ -10,6 +10,8 @@ from .student_dashboard import StudentDashboardView
 from .edit_history import CourseHistoryView
 from .code_solutions import CodeSolutionsView
 from .course_export.views import export_course
+from .stepik_import_views import ImportStepikStepView
+from .stepik_link import StepikLessonLinkView, StepikLinkView, oauth_callback
 
 # Router automatically creates URLs for ViewSets
 # Example: router.register('courses', CourseViewSet) creates:
@@ -26,6 +28,10 @@ router.register(r'lessons', views.LessonViewSet, basename='lesson')
 router.register(r'blocks', views.BlockViewSet, basename='block')
 
 urlpatterns = [
+    path('stepik/oauth/callback/', oauth_callback),
+    path('courses/<uuid:course_id>/import-stepik/lesson/', StepikLessonLinkView.as_view()),
+    path('lessons/<uuid:lesson_id>/import-stepik/link/', StepikLinkView.as_view()),
+    path('lessons/<uuid:lesson_id>/import-stepik/', ImportStepikStepView.as_view()),
     path('courses/<uuid:course_id>/reviews/', CourseReviewsView.as_view()),
     path('courses/<uuid:course_id>/my-review/', MyCourseReviewView.as_view()),
     path('reviews/moderation/', ReviewModerationView.as_view()),

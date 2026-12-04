@@ -121,6 +121,67 @@ async function mount(t) {
 const cards = renderer => renderer.root.findAll(node => node.type === 'div' && node.props.id?.startsWith('edit-block-'));
 const buttons = renderer => renderer.root.findAllByType('button');
 
+function enableStepikImport() {
+    const get = fixture.get;
+    fixture.get = async (...args) => {
+        const response = await get(...args);
+        if (args[0] === '/lessons/lesson/') response.data.can_import_stepik = true;
+        return response;
+    };
+}
+
+test('Stepik upload previews limits, imports an editable block and preserves unsaved drafts', async t => {
+    enableStepikImport();
+    const report = { type: 'CODE', visible_tests: 1, hidden_tests: 1, original_limits: { time: 15, memory: 256 },
+        original_base_limits: { time: 5, memory: 256 }, local_limits: { time: 5, memory: 256 }, warnings: [] };
+    const imported = { id: 'imported', type: 'CODE', order_index: 5,
+        content: { prompt: '<p>Imported prompt</p>', starter_code: 'print(2)', header: '', footer: '',
+            output_comparison: 'exact', tests: [{ input: 'x', expected: '2', visible: false }] } };
+    fixture.post = t.mock.fn(async (url, body) => {
+        assert.equal(url, '/lessons/lesson/import-stepik/');
+        assert.equal(body.get('file').name, 'synthetic.step');
+        if (body.get('mode') === 'preview') return { data: { report } };
+        blocks.push(structuredClone(imported));
+        return { data: { report, block: imported } };
+    });
+    const renderer = await mount(t);
+    const click = async label => act(async () => buttons(renderer).find(b => b.children.join('') === label).props.onClick());
+    await act(async () => cards(renderer)[0].findByType('textarea').props.onChange({ target: { value: 'Keep unsaved theory' } }));
+    const upload = renderer.root.findByProps({ type: 'file' });
+    await act(async () => upload.props.onChange({ target: { files: [new File(['{}'], 'synthetic.step')] } }));
+    await click('Проверить файл');
+    assert.equal(cards(renderer).length, 4);
+    assert.match(JSON.stringify(renderer.toJSON()), /15/);
+    assert.match(JSON.stringify(renderer.toJSON()), /УЧЁБУС/);
+    await click('Импортировать шаг');
+    assert.equal(cards(renderer).length, 5);
+    assert.equal(cards(renderer)[0].findByType('textarea').props.value, 'Keep unsaved theory');
+    const card = cards(renderer).find(c => c.props.id === 'edit-block-imported');
+    const starter = card.findAllByType('textarea').find(el => el.props.value === 'print(2)');
+    await act(async () => starter.props.onChange({ target: { value: 'print(3)' } }));
+    await act(async () => card.findAllByType('button').find(b => b.children.join('') === 'Сохранить').props.onClick());
+    assert.equal(patches.at(-1).url, '/blocks/imported/');
+    assert.equal(patches.at(-1).payload.content.starter_code, 'print(3)');
+});
+
+test('Stepik rejection explains failure and creates no editor block', async t => {
+    enableStepikImport();
+    fixture.post = async () => { throw { response: { data: { detail: 'Видимость тестов неоднозначна.' } } }; };
+    const renderer = await mount(t);
+    await act(async () => renderer.root.findByProps({ type: 'file' }).props.onChange({ target: {
+        files: [new File(['{}'], 'synthetic.step')],
+    } }));
+    await act(async () => buttons(renderer).find(b => b.children.join('') === 'Проверить файл').props.onClick());
+    assert.equal(cards(renderer).length, 4);
+    assert.match(JSON.stringify(renderer.toJSON()), /Видимость тестов неоднозначна/);
+    assert.equal(buttons(renderer).some(b => b.children.join('') === 'Импортировать шаг'), false);
+});
+
+test('Stepik upload is absent when the server does not allow draft import', async t => {
+    const renderer = await mount(t);
+    assert.equal(renderer.root.findAllByProps({ type: 'file' }).length, 0);
+});
+
 for (const blockId of ['theory', 'quiz', 'code', 'fill']) {
     test(`block link opens the full editor and scrolls to ${blockId}`, async t => {
         fixture.search = `?block=${blockId}&keep=value`;

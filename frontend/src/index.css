@@ -31,3 +31,19 @@ body {
 :root[data-theme="dark"] body {
     background: var(--color-ground);
 }
+
+.stepik-partial-dialog {
+    margin: auto;
+    padding: 1.5rem;
+    width: min(38rem, calc(100% - 2rem));
+    max-height: 85vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--color-line);
+    border-radius: 0.75rem;
+    background: var(--color-surface);
+    color: var(--color-ink);
+}
+.stepik-partial-dialog > * + * { margin-top: 1rem; }
+.stepik-partial-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.stepik-skipped-steps { padding-inline-start: 1.5rem; }

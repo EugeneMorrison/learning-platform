@@ -1,5 +1,6 @@
 # Python virtual environment (dependencies are installed fresh in Docker)
 venv/
+.venv/
 
 # Node modules (npm ci runs fresh in Docker)
 frontend/node_modules/
@@ -21,6 +22,8 @@ media/
 exports/
 private-exports/
 Uchebus_Stepik_Приложение/
+**/authorization.json
+**/uchebus_browser_profile/
 
 # Git
 .git/

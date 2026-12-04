@@ -370,7 +370,7 @@ class Lesson(models.Model):
 
 class Block(models.Model):
     """
-    Content blocks within lessons (TEXT, QUIZ, CODE, FILL, SORT, MATCH, or TABLE).
+    Content blocks within lessons (TEXT, QUIZ, CODE, FILL, SORT, MATCH, TABLE or NUMBER).
 
     WHY JSONField for content?
     - Different block types need different data structures
@@ -394,6 +394,7 @@ class Block(models.Model):
         ('SORT', 'Sorting Block'),
         ('MATCH', 'Matching Block'),
         ('TABLE', 'Table Block'),
+        ('NUMBER', 'Численная задача'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -408,7 +409,7 @@ class Block(models.Model):
     type = models.CharField(
         max_length=10,
         choices=BLOCK_TYPE_CHOICES,
-        help_text="Block type (TEXT/QUIZ/CODE/FILL/SORT/MATCH/TABLE)"
+        help_text="Block type (TEXT/QUIZ/CODE/FILL/SORT/MATCH/TABLE/NUMBER)"
     )
 
     order_index = models.IntegerField(

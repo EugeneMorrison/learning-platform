@@ -11,6 +11,7 @@ import DragHandle from '../components/DragHandle';
 import FloatingLessonNav from '../components/FloatingLessonNav';
 import EditHistoryButton from '../components/EditHistory';
 import { useDragReorder } from '../lib/useDragReorder';
+import RichFillTemplate from '../components/RichFillTemplate';
 import { parseTemplate } from '../lib/fillTemplate';
 import { OUTPUT_COMPARISONS } from '../lib/outputComparison';
 import api from '../api';
@@ -18,6 +19,8 @@ import SortFields from '../components/SortFields';
 import MatchFields from '../components/MatchFields';
 import TableFields from '../components/TableFields';
 import MoveBlockControl from '../components/MoveBlockControl';
+import StepikImport from '../components/StepikImport';
+import StepikSkippedSteps from '../components/StepikSkippedSteps';
 
 const TYPE_LABELS = {
     TEXT: '📝 Теория',
@@ -27,6 +30,7 @@ const TYPE_LABELS = {
     SORT: '↕️ Сортировка',
     MATCH: '🔗 Сопоставление',
     TABLE: '▦ Таблица',
+    NUMBER: 'Численная задача',
 };
 
 function defaultContent(type) {
@@ -43,6 +47,8 @@ function defaultContent(type) {
             return { prompt: '', items: [], html: false, feedback_correct: '', feedback_incorrect: '' };
         case 'MATCH':
             return { prompt: '', pairs: [], html: false, keep_left_order: false, feedback_correct: '', feedback_incorrect: '' };
+        case 'NUMBER':
+            return { prompt: '', options: [{ answer: '', max_error: '0' }] };
         case 'TABLE':
             return { prompt: '', rows: [], columns: [], correct_cells: {}, multiple_answers: false,
                 shuffle_rows: false, shuffle_columns: false, any_answer_correct: false, feedback_correct: '', feedback_incorrect: '' };
@@ -78,10 +84,10 @@ function withVisibleFlags(content) {
 }
 
 // The main text of each type: kept on a type change.
-const MAIN_TEXT = { TEXT: 'html', QUIZ: 'question', CODE: 'prompt', FILL: 'prompt', SORT: 'prompt', MATCH: 'prompt', TABLE: 'prompt' };
+const MAIN_TEXT = { TEXT: 'html', QUIZ: 'question', CODE: 'prompt', FILL: 'prompt', SORT: 'prompt', MATCH: 'prompt', TABLE: 'prompt', NUMBER: 'prompt' };
 
 // The «Тип блока» selector.
-const TYPE_CHOICES = [['TEXT', 'Теория'], ['QUIZ', 'Тест'], ['CODE', 'Код'], ['FILL', 'Пропуски'], ['SORT', 'Сортировка'], ['MATCH', 'Сопоставление'], ['TABLE', 'Таблица']];
+const TYPE_CHOICES = [['TEXT', 'Теория'], ['QUIZ', 'Тест'], ['CODE', 'Код'], ['FILL', 'Пропуски'], ['SORT', 'Сортировка'], ['MATCH', 'Сопоставление'], ['TABLE', 'Таблица'], ['NUMBER', 'Численная задача']];
 
 // Whether a type change would drop something the author entered (beyond the
 // main text, which is kept): options, tests, code, template, explanation.
@@ -100,6 +106,7 @@ function hasTypeSpecificContent(type, content) {
     if (type === 'FILL') return (content.template || '').trim() !== '' || filled(content.explanation);
     if (type === 'SORT') return (content.items || []).length > 0 || filled(content.feedback_correct) || filled(content.feedback_incorrect);
     if (type === 'MATCH') return (content.pairs || []).length > 0 || filled(content.feedback_correct) || filled(content.feedback_incorrect);
+    if (type === 'NUMBER') return content.options.some(o => o.answer || o.max_error !== '0');
     if (type === 'TABLE') return (content.rows || []).length > 0 || (content.columns || []).length > 0 || filled(content.feedback_correct) || filled(content.feedback_incorrect);
     return false;
 }
@@ -214,7 +221,9 @@ function validate(type, content) {
             return 'Отметьте правильный вариант ответа.';
     } else if (type === 'CODE') {
         if (!stripHtml(content.prompt)) return 'Опишите условие задачи.';
-        if (!content.starter_code.trim()) return 'Добавьте стартовый код.';
+    } else if (type === 'NUMBER') {
+        if (!stripHtml(content.prompt)) return 'Введите условие численной задачи.';
+        if (content.options.some(o => !o.answer.trim() || !o.max_error.trim())) return 'Заполните ответ и допустимую погрешность.';
     } else if (type === 'TABLE') {
         if (!stripHtml(content.prompt)) return 'Опишите, какие ячейки нужно выбрать.';
         if (['rows', 'columns'].some(axis => !content[axis].length || content[axis].some(item => !item.text.trim())))
@@ -343,9 +352,11 @@ function LessonEditor() {
 
     async function load() {
         try {
-            const [meRes, lessonRes, blocksRes] = await Promise.all([
+            // Opening a lesson updates enrollment activity. Finish that write
+            // before the block list reads enrollment permissions on SQLite.
+            const lessonRes = await api.get(`/lessons/${lessonId}/`);
+            const [meRes, blocksRes] = await Promise.all([
                 api.get('/auth/me/'),
-                api.get(`/lessons/${lessonId}/`),
                 api.get(`/blocks/?lesson=${lessonId}`),
             ]);
             setUser(meRes.data);
@@ -674,7 +685,7 @@ function LessonEditor() {
     const newAtEnd = newDrafts.filter(d => !d.insertBefore);
     const visibleDrafts = [...blocks.flatMap(block => [...newAbove(block.id), drafts[block.id]].filter(Boolean)), ...newAtEnd];
     // Count each task type independently, just as in the lesson viewer.
-    const typeCounts = { QUIZ: 0, CODE: 0, FILL: 0, SORT: 0, MATCH: 0, TABLE: 0 };
+    const typeCounts = { QUIZ: 0, CODE: 0, FILL: 0, SORT: 0, MATCH: 0, TABLE: 0, NUMBER: 0 };
     const blockNumbers = {};
     for (const draft of visibleDrafts) {
         if (typeCounts[draft.type] === undefined) continue;
@@ -738,6 +749,18 @@ function LessonEditor() {
                 </div>
             </div>
             <hr style={{ margin: '20px 0' }} />
+            {lesson.stepik_skipped?.length > 0 && <details className="section">
+                <summary>Пропущенные шаги Stepik ({lesson.stepik_skipped.length})</summary>
+                <StepikSkippedSteps steps={lesson.stepik_skipped} />
+            </details>}
+            {lesson.can_import_stepik && <StepikImport key={lessonId} lessonId={lessonId}
+                disabled={busy || Object.values(drafts).some(draft => draft.saving)} onBusyChange={setBusy}
+                onImported={block => {
+                    setBlocks(prev => [...prev, block]);
+                    setDrafts(prev => ({ ...prev, [block.id]: draftFromBlock(block) }));
+                    setFlashId(block.id);
+                    requestAnimationFrame(() => document.getElementById(`edit-block-${block.id}`)?.scrollIntoView({ block: 'start' }));
+                }} />}
             <p className="visually-hidden" role="status">{copyStatus}</p>
             {movedBlock && <p className="notice notice-success" role="status">
                 Блок перенесён в урок «{movedBlock.title}».{' '}
@@ -770,7 +793,7 @@ function LessonEditor() {
             <div style={{ marginTop: 24, padding: 16, border: '1px dashed var(--color-line)', borderRadius: 8, background: 'var(--color-soft)' }}>
                 <div style={{ fontWeight: 600, marginBottom: 10, color: 'var(--color-ink)' }}>Добавить блок:</div>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                    {['TEXT', 'QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE'].map(type => (
+                    {['TEXT', 'QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE', 'NUMBER'].map(type => (
                         <button key={type} onClick={() => startAdd(type)} style={addBtn}>
                             {TYPE_LABELS[type]}
                         </button>
@@ -833,7 +856,7 @@ function InsertControl({ open, onOpen, onPick, onCancel }) {
     return (
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12, padding: 12, border: '1px dashed var(--color-line)', borderRadius: 8, background: 'var(--color-soft)' }}>
             <span style={{ fontWeight: 600, color: 'var(--color-ink)' }}>Вставить здесь:</span>
-            {['TEXT', 'QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE'].map(type => (
+            {['TEXT', 'QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE', 'NUMBER'].map(type => (
                 <button key={type} onClick={() => onPick(type)} style={addBtn}>
                     {TYPE_LABELS[type]}
                 </button>
@@ -915,6 +938,7 @@ const BlockCard = memo(function BlockCard({ draft, number, actions, busy, moving
             {type === 'FILL' && <FillFields content={content} setContent={setContent} />}
             {type === 'SORT' && <SortFields content={content} setContent={setContent} />}
             {type === 'MATCH' && <MatchFields content={content} setContent={setContent} />}
+            {type === 'NUMBER' && <NumberFields content={content} setContent={setContent} />}
             {type === 'TABLE' && <TableFields uid={key} content={content} setContent={setContent} />}
 
             {error && <p style={{ color: 'var(--color-danger)', marginTop: 8 }}>{error}</p>}
@@ -944,6 +968,30 @@ const BlockCard = memo(function BlockCard({ draft, number, actions, busy, moving
     );
 });
 
+function NumberFields({ content, setContent }) {
+    function change(index, field, value) {
+        setContent(c => ({ ...c, options: c.options.map((o, i) => i === index ? { ...o, [field]: value } : o) }));
+    }
+    return <>
+        <Field label="Условие">
+            <RichField field="prompt" value={content.prompt} setContent={setContent} placeholder="Введите условие численной задачи" />
+        </Field>
+        {content.options.map((option, index) => <fieldset key={index}>
+            <legend>Вариант {index + 1}</legend>
+            <label>Правильный ответ<input style={input} value={option.answer} inputMode="decimal" maxLength={4096}
+                onChange={e => change(index, 'answer', e.target.value)} /></label>
+            <label>Допустимая погрешность<input style={input} value={option.max_error} inputMode="decimal" maxLength={4096}
+                onChange={e => change(index, 'max_error', e.target.value)} /></label>
+            {content.options.length > 1 && <button type="button" className="btn btn-ghost btn-sm"
+                onClick={() => setContent(c => ({ ...c, options: c.options.filter((_, i) => i !== index) }))}>Удалить вариант</button>}
+        </fieldset>)}
+        <p>Погрешность задаётся в единицах ответа. Обе границы входят в диапазон. Для точного совпадения укажите 0.</p>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setContent(c => ({
+            ...c, options: [...c.options, { answer: '', max_error: '0' }],
+        }))}>Добавить допустимый ответ</button>
+    </>;
+}
+
 function QuizFields({ uid, content, setContent }) {
     return (
         <>
@@ -956,6 +1004,7 @@ function QuizFields({ uid, content, setContent }) {
                     <input
                         type="checkbox"
                         checked={content.multiple_answers === true}
+                        disabled={content.sample_size != null}
                         onChange={e => {
                             const multiple_answers = e.target.checked;
                             setContent(c => ({ ...c, multiple_answers,
@@ -1013,6 +1062,10 @@ function QuizFields({ uid, content, setContent }) {
                     style={{ ...ghostBtn, padding: '6px 12px' }}
                 >+ Вариант</button>
                 <BulkOptions setContent={setContent} />
+                {content.sample_size != null && <label>Вариантов в одной попытке
+                    <input type="number" min={1} max={content.options.length} value={content.sample_size}
+                        onChange={e => setContent(c => ({ ...c, sample_size: Number(e.target.value) }))} />
+                </label>}
                 {/* Missing in older quizzes = on. */}
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 14, color: 'var(--color-ink)' }}>
                     <input
@@ -1236,7 +1289,8 @@ function CodeFields({ content, setContent }) {
 
 function FillFields({ content, setContent }) {
     const segments = parseTemplate(content.template || '');
-    const hasBlanks = segments.some(s => s.type === 'blank');
+    const blanks = segments.filter(s => s.type === 'blank');
+    const rich = content.template_format === 'html';
 
     return (
         <>
@@ -1251,9 +1305,10 @@ function FillFields({ content, setContent }) {
 
             <Field
                 label="Шаблон с пропусками"
-                hint="Отметьте пропуски как {{ответ}}. Несколько верных ответов — через | , например: print({{math.factorial(8)|factorial(8)}})"
+                hint={rich ? "Сохраните HTML-разметку вокруг {{ответов}}. Для альтернатив используйте |. Предпросмотр ниже показывает расположение полей." : "Отметьте пропуски как {{ответ}}. Несколько верных ответов — через | , например: print({{math.factorial(8)|factorial(8)}})"}
             >
                 <AutoResizeTextarea
+                    aria-label="Шаблон с пропусками"
                     value={content.template}
                     onChange={e => setContent(c => ({ ...c, template: e.target.value }))}
                     style={{ ...input, minHeight: 70, fontFamily: "'JetBrains Mono', Consolas, monospace", fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}
@@ -1262,15 +1317,25 @@ function FillFields({ content, setContent }) {
             </Field>
 
             {/* Live preview of how the blanks will look + which answers are accepted */}
-            {hasBlanks && (
+            {content.blank_options && blanks.map((_, i) =>
+                <Field key={i} label={`Список для пропуска ${i + 1}`} hint="По одному варианту на строку. Верные ответы укажите в шаблоне.">
+                    <AutoResizeTextarea aria-label={`Список для пропуска ${i + 1}`}
+                        value={(content.blank_options[i] || []).join('\n')} style={input}
+                        onChange={e => setContent(c => ({ ...c, blank_options: blanks.map((_, j) =>
+                            j === i ? e.target.value.split('\n') : c.blank_options[j] || []) }))} />
+                </Field>)}
+            {blanks.length > 0 && (
                 <Field label="Предпросмотр">
-                    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 2.2, fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 14, color: 'var(--color-ink)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}>
+                    {rich ? <div className="fill-template fill-template--rich text-content">
+                        <RichFillTemplate template={content.template} renderBlank={i =>
+                            <span style={previewBlank} title="Принимаемые ответы">{blanks[i]?.answers.join(' / ') || '⌀'}</span>} />
+                    </div> : <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 2.2, fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 14, color: 'var(--color-ink)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}>
                         {segments.map((seg, idx) => (
                             seg.type === 'text'
                                 ? <span key={idx}>{seg.value}</span>
                                 : <span key={idx} style={previewBlank} title="Принимаемые ответы">{seg.answers.join(' / ') || '⌀'}</span>
                         ))}
-                    </div>
+                    </div>}
                     <div style={{ fontSize: 12, color: 'var(--color-muted)', marginTop: 8 }}>
                         В пропусках показаны принимаемые ответы — студент увидит пустые поля.
                     </div>

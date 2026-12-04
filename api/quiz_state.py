@@ -1,6 +1,6 @@
 """QUIZ-only display metadata and first-success persistence.
 
-Indices still refer to the author's options, never to display positions.
+Indices refer to the stored options or, for sampled quizzes, to the issued draw.
 Snapshots are constructed from an explicit public-field allowlist, not from
 request data or from the complete block content.
 """
@@ -13,6 +13,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import ParseError
 
 from .block_content import grade_quiz
+from .quiz_sampling import issued_indices
 from .models import Attempt, Block, Enrollment, Progress
 
 
@@ -35,11 +36,17 @@ def saved_quiz_snapshot(answer):
     return public
 
 
-def prepare_quiz_answer(block, raw_answer):
+def prepare_quiz_answer(block, raw_answer, user=None):
     if not isinstance(raw_answer, dict):
         raise ParseError('Укажите выбранный вариант ответа.')
     selected = raw_answer.get('selected')
-    options = block.content.get('options') or []
+    content = block.content
+    sampled = 'sample_size' in content
+    if sampled:
+        indices = issued_indices(block, user, raw_answer.get('sample_ticket'))
+        content = {**content, 'options': [content['options'][i] for i in indices],
+                   'correct_answers': [n for n, i in enumerate(indices) if i in content['correct_answers']]}
+    options = content.get('options') or []
     if block.content.get('multiple_answers') is True:
         valid = (isinstance(selected, list) and bool(selected)
                  and all(type(index) is int and 0 <= index < len(options) for index in selected)
@@ -67,15 +74,17 @@ def prepare_quiz_answer(block, raw_answer):
         if when is None or when != block.updated_at:
             raise ParseError('Автор изменил задание. Обновите урок и ответьте ещё раз.')
         answer['display_order'] = list(order)
-    correct = grade_quiz(block.content, answer)
+    if sampled and (not has_order or order != list(range(len(options)))):
+        raise ParseError('Порядок вариантов отличается от выданной выборки.')
+    correct = grade_quiz(content, answer)
     # Old clients lack the displayed permutation: preserve their answer shape
     # and use the deterministic legacy fallback when restoring completed work.
-    if correct and has_order:
+    if (correct or sampled) and has_order:
         snapshot = {'question': block.content.get('question', ''), 'options': copy.deepcopy(options)}
         if block.content.get('multiple_answers') is True:
             snapshot['multiple_answers'] = True
         explanation = block.content.get('explanation')
-        if isinstance(explanation, str) and explanation:
+        if correct and isinstance(explanation, str) and explanation:
             snapshot['explanation'] = explanation
         answer['quiz_snapshot'] = snapshot
     return answer, correct
@@ -90,7 +99,7 @@ def submit_quiz(user, block, raw_answer):
     """
     with transaction.atomic():
         block = Block.objects.select_for_update().get(pk=block.pk)
-        answer, correct = prepare_quiz_answer(block, raw_answer)
+        answer, correct = prepare_quiz_answer(block, raw_answer, user)
         Enrollment.objects.filter(student=user, course=block.lesson.course).update(
             last_lesson=block.lesson, last_activity_at=timezone.now())
         progress, _ = Progress.objects.get_or_create(

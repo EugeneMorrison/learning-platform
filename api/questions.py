@@ -22,6 +22,7 @@ Context shape (Message.context):
 from .block_content import student_content
 from .models import Attempt, Progress
 from .quiz_state import saved_quiz_snapshot
+from .quiz_sampling import issue_sample
 
 # CODE runs Python only; the student's chosen Python version isn't stored.
 CODE_LANGUAGE = 'Python'
@@ -30,9 +31,12 @@ CODE_LANGUAGE = 'Python'
 MAX_DRAFT_LENGTH = 20000
 
 
-def task_view(block):
+def task_view(block, student=None):
     """The task as the student sees it: only the fields that state it, taken
     from student_content() (so nothing hidden can get in)."""
+    if block.type == 'QUIZ' and 'sample_size' in block.content and student is not None:
+        sample = issue_sample(block, student)
+        return {'question': sample['question'], 'options': sample['options']}
     content = student_content(block.type, block.content)
     if block.type == 'TEXT':
         return {'html': content.get('html', '')}
@@ -40,9 +44,12 @@ def task_view(block):
         return {'prompt': content.get('prompt', ''), 'starter_code': content.get('starter_code', '')}
     if block.type == 'QUIZ':
         return {'question': content.get('question', ''), 'options': list(content.get('options') or [])}
-    if block.type in ('SORT', 'MATCH', 'TABLE'):
+    if block.type in ('SORT', 'MATCH', 'TABLE', 'NUMBER'):
         return content
-    return {'prompt': content.get('prompt', ''), 'template': content.get('template', '')}
+    task = {'prompt': content.get('prompt', ''), 'template': content.get('template', '')}
+    if content.get('template_format') == 'html':
+        task['template_format'] = 'html'
+    return task
 
 
 def latest_submission(block, student):
@@ -64,7 +71,7 @@ def latest_submission(block, student):
     if block.type == 'CODE':
         return {**base, 'code': answer.get('code') or '', 'language': CODE_LANGUAGE}
     if block.type == 'QUIZ':
-        snapshot = saved_quiz_snapshot(answer) if is_correct is True else None
+        snapshot = saved_quiz_snapshot(answer)
         options = snapshot['options'] if snapshot is not None else block.content.get('options') or []
         selected = answer.get('selected')
         if isinstance(selected, list):
@@ -77,6 +84,8 @@ def latest_submission(block, student):
         return {**base, 'items': answer.get('items') or [], 'html': answer.get('html', False)}
     if block.type == 'MATCH':
         return {**base, 'rows': answer.get('rows') or [], 'html': answer.get('html', False)}
+    if block.type == 'NUMBER':
+        return {**base, 'number': answer.get('number', '')}
     if block.type == 'TABLE':
         return {**base, 'selected': answer.get('selected') or {}, 'table_snapshot': answer.get('table_snapshot')}
     return {**base, 'blanks': list(answer.get('blanks') or [])}
@@ -93,11 +102,11 @@ def build_context(block, student, draft=None):
         'course': {'id': str(course.id), 'title': course.title},
         'lesson': {'id': str(lesson.id), 'title': lesson.title},
         'block': {'id': str(block.id), 'type': block.type},
-        'task': task_view(block),
+        'task': task_view(block, student),
         'submission': submission,
     }
     if block.type == 'QUIZ':
-        progress = Progress.objects.filter(student=student, block=block, is_correct=True).first()
+        progress = Progress.objects.filter(student=student, block=block).first()
         snapshot = saved_quiz_snapshot(progress.answer) if progress is not None else None
         if snapshot is not None:
             context['task'] = {'question': snapshot['question'], 'options': snapshot['options']}

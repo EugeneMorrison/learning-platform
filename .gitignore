@@ -59,4 +59,6 @@ frontend/dist/
 
 # Local Stepik reference exports and account configuration
 Uchebus_Stepik_Приложение/
+authorization.json
+uchebus_browser_profile/
 .course-export.lock

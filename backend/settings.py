@@ -38,6 +38,10 @@ def _load_dotenv(path):
 # Local development: put DEBUG=True in .env (see .env.example).
 _load_dotenv(BASE_DIR / '.env')
 
+STEPIK_CLIENT_ID = os.environ.get('STEPIK_CLIENT_ID', '')
+STEPIK_CLIENT_SECRET = os.environ.get('STEPIK_CLIENT_SECRET', '')
+STEPIK_REDIRECT_URI = os.environ.get('STEPIK_REDIRECT_URI', 'http://localhost:8000/api/stepik/oauth/callback/')
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
@@ -179,6 +183,14 @@ CHANNEL_LAYERS = {
 # so data survives container restarts. Locally it stays in the project root.
 DB_DIR = Path(os.environ.get('DB_DIR', BASE_DIR))
 
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    'stepik_lessons': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'stepik-lesson-previews',
+        'OPTIONS': {'MAX_ENTRIES': 16},
+    },
+}
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
@@ -266,7 +278,7 @@ REST_FRAMEWORK = {
     # address; then the address nginx appended to X-Forwarded-For counts.
     'NUM_PROXIES': int(os.environ.get('DRF_NUM_PROXIES') or 0),
     # Per-user limits for views that set throttle_scope (ScopedRateThrottle).
-    # Counters live in the default cache (no CACHES setting → per-process LocMemCache).
+    # Counters live in the default per-process LocMemCache.
     'DEFAULT_THROTTLE_RATES': {
         'code_run': '30/min',  # /api/run-code/ and /api/run-tests/ together
         'course_export': '10/min',  # Cross-process 4/10 min admission also applies.

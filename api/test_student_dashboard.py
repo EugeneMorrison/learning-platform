@@ -1,3 +1,7 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from .models import Attempt, Block, Course, Enrollment, Lesson, Progress, User
@@ -25,11 +29,15 @@ class StudentDashboardTests(APITestCase):
         return response.data
 
     def test_sections_resume_visits_and_activity_order(self):
-        first, lesson, block = self.course('First', enrolled=True)
-        second, _, _ = self.course('Second', enrolled=True)
+        now = timezone.now()
+        with patch('django.utils.timezone.now', return_value=now - timedelta(days=2)):
+            first, lesson, block = self.course('First', enrolled=True)
+        with patch('django.utils.timezone.now', return_value=now - timedelta(days=1)):
+            second, _, _ = self.course('Second', enrolled=True)
         later = Lesson.objects.create(course=first, title='Later', order_index=2)
         self.assertEqual(self.dashboard()['in_progress'][0]['id'], str(second.pk))
-        self.assertEqual(self.client.get(f'/api/lessons/{later.pk}/').status_code, 200)
+        with patch('django.utils.timezone.now', return_value=now - timedelta(hours=1)):
+            self.assertEqual(self.client.get(f'/api/lessons/{later.pk}/').status_code, 200)
         result = self.dashboard()['in_progress']
         self.assertEqual(result[0]['id'], str(first.pk))
         self.assertEqual(result[0]['last_lesson'], str(later.pk))

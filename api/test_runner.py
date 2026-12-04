@@ -470,7 +470,8 @@ class SecretKeyStartupTests(SimpleTestCase):
             cwd=settings.BASE_DIR, env=clean, capture_output=True, text=True, timeout=60)
 
     def test_refuses_without_secret_key_when_debug_is_off(self):
-        result = self.start(DEBUG='False')
+        # An explicit empty environment value also shadows the developer's .env.
+        result = self.start(DEBUG='False', SECRET_KEY='')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('SECRET_KEY is not set', result.stderr)
 

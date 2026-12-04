@@ -9,13 +9,16 @@ Serializers convert between:
 
 from django.utils.translation import gettext
 from rest_framework import serializers
-from .block_content import FILL_GAP_RE, TASK_TYPES, feedback, student_content
+from .exercise_html import ExerciseFormatError, validate_rich_fill
+from .block_content import dropdown_error, FILL_GAP_RE, TASK_TYPES, feedback, student_content
 from .course_export.access import can_export
 from .sorting import content_error as sorting_content_error
 from .matching import content_error as matching_content_error
+from .number_tasks import options_error as number_options_error
 from .table_tasks import content_error as table_content_error
 from .output_comparison import comparison_error
 from .quiz_state import saved_quiz_snapshot
+from .quiz_sampling import issue_sample
 from .models import User, Course, Lesson, Block, Enrollment, Progress, Message, Thread, Comment
 
 
@@ -284,11 +287,28 @@ class LessonViewerSerializer(LessonSerializer):
     next_lesson_id = serializers.SerializerMethodField()
     previous_lesson_id = serializers.SerializerMethodField()
     course_completed = serializers.SerializerMethodField()
+    can_import_stepik = serializers.SerializerMethodField()
 
     class Meta(LessonSerializer.Meta):
         fields = LessonSerializer.Meta.fields + [
-            'lesson_position', 'lesson_count', 'next_lesson_id', 'previous_lesson_id', 'course_completed',
+            'lesson_position', 'lesson_count', 'next_lesson_id', 'previous_lesson_id', 'course_completed', 'can_import_stepik',
         ]
+
+    def get_can_import_stepik(self, obj):
+        user = getattr(self.context.get('request'), 'user', None)
+        return bool(user and user.is_authenticated and user.is_active and user.role == 'AUTHOR'
+                    and obj.course.author_id == user.pk and not obj.course.is_published)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = getattr(self.context.get('request'), 'user', None)
+        if user and user.is_authenticated and user.role == 'AUTHOR' and user.pk == instance.course.author_id:
+            skipped = instance.course.edit_history.filter(
+                lesson_id=instance.pk, kind='lesson', action='created',
+            ).values_list('after__stepik_skipped', flat=True).first()
+            if skipped:
+                data['stepik_skipped'] = skipped
+        return data
 
     def _ordered_ids(self, obj):
         # One query for all navigation fields.
@@ -347,7 +367,11 @@ class BlockSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         if not self._is_course_author(instance):
-            data['content'] = student_content(instance.type, instance.content)
+            user = getattr(self.context.get('request'), 'user', None)
+            if instance.type == 'QUIZ' and 'sample_size' in instance.content and user and user.is_authenticated:
+                data['content'] = {**issue_sample(instance, user), 'sample_size': instance.content['sample_size']}
+            else:
+                data['content'] = student_content(instance.type, instance.content)
         return data
 
     def _is_course_author(self, block):
@@ -408,6 +432,10 @@ def block_content_error(block_type, value):
         options = value['options']
         if not isinstance(options, list) or len(options) < 2 or not all(isinstance(o, str) for o in options):
             return "QUIZ 'options' must contain at least two strings"
+        if 'sample_size' in value:
+            size = value['sample_size']
+            if value.get('multiple_answers') is not True or type(size) is not int or not 1 <= size <= len(options):
+                return 'Для выборки нужен множественный выбор и размер от 1 до числа вариантов.'
         if value.get('multiple_answers'):
             correct = value.get('correct_answers')
             if (not isinstance(correct, list) or not correct
@@ -444,15 +472,29 @@ def block_content_error(block_type, value):
     elif block_type == 'MATCH':
         return matching_content_error(value)
 
+    elif block_type == 'NUMBER':
+        if not isinstance(value.get('prompt'), str) or not value['prompt'].strip():
+            return 'Введите условие численной задачи.'
+        return number_options_error(value.get('options'))
+
     elif block_type == 'TABLE':
         return table_content_error(value)
 
     elif block_type == 'FILL':
         # Fill-in-the-blanks: a code/text template with {{answer}} markers.
         template = value.get('template')
-        if not template:
+        if not isinstance(template, str) or not template:
             return "FILL blocks must have a non-empty 'template' field in content"
+        if 'template_format' in value:
+            if value['template_format'] != 'html':
+                return 'Неизвестный формат шаблона пропусков.'
+            try:
+                validate_rich_fill(template, set())
+            except ExerciseFormatError as exc:
+                return str(exc)
         blanks = FILL_GAP_RE.findall(template)
+        if error := dropdown_error(value, blanks):
+            return error
         if not blanks or not any(b.strip() for b in blanks):
             return "FILL template must contain at least one blank with an answer, e.g. print({{8}})"
 

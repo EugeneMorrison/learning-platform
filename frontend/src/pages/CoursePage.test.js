@@ -147,9 +147,9 @@ test('saving a paid price enables lesson previews and saving free access hides t
 });
 
 test('authors see total and nonzero step types matching the syllabus', async t => {
-    outline = [{ id: '0', text_count: 1, quiz_count: 12, code_count: 7, fill_count: 1, sort_count: 2, match_count: 3, table_count: 2, task_count: 27, solved_count: 0 }];
+    outline = [{ id: '0', text_count: 1, quiz_count: 12, code_count: 7, fill_count: 1, sort_count: 2, match_count: 3, table_count: 2, number_count: 1, task_count: 28, solved_count: 0 }];
     const renderer = await mount(t);
-    assert.deepEqual(stepCounts(rows(renderer)[0]), ['Шагов: 28', 'Теория: 1', 'Тесты: 12', 'Задачи: 7', 'Пропуски: 1', 'Сортировка: 2', 'Сопоставление: 3', 'Таблицы: 2']);
+    assert.deepEqual(stepCounts(rows(renderer)[0]), ['Шагов: 29', 'Теория: 1', 'Тесты: 12', 'Задачи: 7', 'Пропуски: 1', 'Сортировка: 2', 'Сопоставление: 3', 'Таблицы: 2', 'Численные задачи: 1']);
     assert.equal(rows(renderer)[0].findByType('a').props.href, '/lesson/0/');
 });
 

@@ -88,7 +88,7 @@ def write_zip(stream, course, warn, progress, *, asset_limit=None, folder_limit=
 
 
 LABELS = {'TEXT': 'Теория', 'QUIZ': 'Тест', 'CODE': 'Задача с кодом', 'FILL': 'Пропуски',
-          'SORT': 'Сортировка', 'MATCH': 'Сопоставление', 'TABLE': 'Таблица'}
+          'SORT': 'Сортировка', 'MATCH': 'Сопоставление', 'TABLE': 'Таблица', 'NUMBER': 'Численная задача'}
 ARCHIVE_BASE = 'https://uchebus-export.invalid/'
 
 

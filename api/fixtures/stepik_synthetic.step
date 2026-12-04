@@ -1,0 +1,24 @@
+{
+  "id": 900001,
+  "lesson": 900002,
+  "position": 11,
+  "block": {
+    "name": "code",
+    "text": "<p>Return twice the number in <code>double(n)</code>.</p>",
+    "source": {
+      "code": "def generate():\n    return []\n\ndef check(reply, clue):\n    return reply.strip() == clue.strip()",
+      "execution_time_limit": 5,
+      "execution_memory_limit": 256,
+      "samples_count": 1,
+      "templates_data": "::python3.12\n::header\n# SYNTHETIC-HIDDEN-HEADER-71\nprefix = 'result:'\n::code\ndef double(n):\n    return n\n::footer\nprint(prefix + str(double(int(input())))) # SYNTHETIC-HIDDEN-FOOTER-82",
+      "test_archive": [],
+      "test_cases": [["3", "result:6"], ["917263", "result:1834526"]],
+      "are_all_tests_run": true
+    },
+    "options": {
+      "limits": {"python3.12": {"time": 15, "memory": 256}},
+      "code_templates": {"python3.12": "def double(n):\n    return n"},
+      "samples": [["3", "result:6"]]
+    }
+  }
+}

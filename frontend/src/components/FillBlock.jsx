@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import RichFillTemplate from './RichFillTemplate';
 import api from '../api';
 import './blocks.css';
 import { DiscussionBadge } from './DiscussionPanel';
@@ -75,6 +76,33 @@ function FillBlock({ content, blockId, savedProgress, number, onSubmitted, onAsk
         });
     }
 
+    function renderBlank(i) {
+        const ok = perBlankCorrect[i];
+        const chars = Math.max(5, values[i]?.length || 0);
+        const options = content.blank_options?.[i];
+        const control = {
+            'aria-label': `Пропуск ${i + 1}`,
+            className: submitted ? (ok ? 'fill-blank fill-blank--correct' : 'fill-blank fill-blank--wrong') : 'fill-blank',
+            value: values[i],
+            disabled: isCorrect || checking,
+            onChange: e => { setBlank(i, e.target.value); if (submitted) setResult(null); },
+        };
+        if (options) return (
+            <select key={i} {...control} style={{ width: 'auto', maxWidth: '100%' }}>
+                <option value="" disabled>Выберите…</option>
+                {options.map(label => <option key={label} value={label}>{label}</option>)}
+            </select>
+        );
+        return (
+            <input
+                key={i}
+                type="text"
+                {...control}
+                style={{ '--fill-chars': chars /* grows with the answer; width in blocks.css */ }}
+            />
+        );
+    }
+
     const allFilled = values.every(v => v.trim());
 
     return (
@@ -99,27 +127,11 @@ function FillBlock({ content, blockId, savedProgress, number, onSubmitted, onAsk
 
             <div className="lesson-block__label">Заполните пропуски:</div>
 
-            {/* Text flows as plain text (author's line breaks preserved); only the
-                blanks are bordered inputs that grow with what the student types. */}
-            <div className="fill-template">
-                {segments.map((seg, idx) => {
-                    if (seg.type === 'text') return <span key={idx}>{seg.value}</span>;
-                    const i = seg.index;
-                    const ok = perBlankCorrect[i];
-                    const chars = Math.max(5, values[i]?.length || 0);
-                    return (
-                        <input
-                            key={idx}
-                            type="text"
-                            aria-label={`Пропуск ${i + 1}`}
-                            className={submitted ? (ok ? 'fill-blank fill-blank--correct' : 'fill-blank fill-blank--wrong') : 'fill-blank'}
-                            value={values[i]}
-                            disabled={isCorrect}
-                            onChange={e => { setBlank(i, e.target.value); if (submitted) setResult(null); }}
-                            style={{ '--fill-chars': chars /* grows with the answer; width in blocks.css */ }}
-                        />
-                    );
-                })}
+            <div className={content.template_format === 'html' ? 'fill-template fill-template--rich text-content' : 'fill-template'}>
+                {content.template_format === 'html'
+                    ? <RichFillTemplate template={content.template} renderBlank={renderBlank} />
+                    : segments.map((seg, idx) => seg.type === 'text'
+                        ? <span key={`text-${idx}`}>{seg.value}</span> : renderBlank(seg.index))}
             </div>
 
             {checkError && (

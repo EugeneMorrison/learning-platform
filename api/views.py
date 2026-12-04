@@ -44,8 +44,10 @@ from .discussions import (check_not_banned, check_post_interval, clean_text, dis
 from .runner import RunnerBusy, RunnerUnavailable, run_python
 from .output_comparison import outputs_match
 from .quiz_state import submit_quiz
+from .quiz_sampling import issue_sample
 from .sorting import prepare_answer as prepare_sort_answer
 from .matching import prepare_answer as prepare_match_answer
+from .number_tasks import MAX_INPUT_LENGTH, grade_number
 from .table_tasks import prepare_answer as prepare_table_answer
 from .block_content import TASK_TYPES, grade_fill, normalize_test, test_visibility
 from .serializers import (
@@ -730,6 +732,7 @@ class LessonViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
             fill_count=models.Count('blocks', filter=models.Q(blocks__type='FILL'), distinct=True),
             sort_count=models.Count('blocks', filter=models.Q(blocks__type='SORT'), distinct=True),
             match_count=models.Count('blocks', filter=models.Q(blocks__type='MATCH'), distinct=True),
+            number_count=models.Count('blocks', filter=models.Q(blocks__type='NUMBER'), distinct=True),
             table_count=models.Count('blocks', filter=models.Q(blocks__type='TABLE'), distinct=True),
             task_count=models.Count('blocks', filter=tasks, distinct=True),
             # One Progress row per student per block, so no double counting.
@@ -767,6 +770,7 @@ class LessonViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
                 'sort_count': lessons[lesson_id].sort_count,
                 'match_count': lessons[lesson_id].match_count,
                 'table_count': lessons[lesson_id].table_count,
+                'number_count': lessons[lesson_id].number_count,
                 'task_count': lessons[lesson_id].task_count,
                 'solved_count': lessons[lesson_id].solved_count,
                 'passed_students': None if passed_students is None else passed_students[lesson_id],
@@ -865,7 +869,7 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
 
     def get_permissions(self):
         """Set permissions based on action"""
-        if self.action in ['list', 'retrieve']:
+        if self.action in ['list', 'retrieve', 'quiz_sample']:
             # AllowAny: get_queryset() restricts reads (anonymous → empty / 404)
             permission_classes = [AllowAny]
         else:
@@ -885,7 +889,7 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
         Writes keep the author's own courses (IsAuthor + IsOwnerOrReadOnly).
         """
         user = self.request.user
-        if self.action in ('list', 'retrieve'):
+        if self.action in ('list', 'retrieve', 'quiz_sample'):
             queryset = Block.objects.visible_to(user)
         else:
             queryset = Block.objects.filter(lesson__course__author=user)
@@ -898,6 +902,13 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
             queryset = queryset.filter(lesson_id=lesson_id)
 
         return queryset
+
+    @action(detail=True, methods=['get'], url_path='quiz-sample')
+    def quiz_sample(self, request, pk=None):
+        block = self.get_object()
+        if block.type != 'QUIZ' or 'sample_size' not in block.content:
+            raise ParseError('Это задание не использует выборку вариантов.')
+        return Response(issue_sample(block, request.user), headers={'Cache-Control': 'private, no-store'})
 
     def create(self, request, *args, **kwargs):
         """
@@ -1283,6 +1294,12 @@ class ProgressSubmitView(generics.CreateAPIView):
             answer, is_correct = prepare_sort_answer(block, answer)
         elif block.type == 'MATCH':
             answer, is_correct = prepare_match_answer(block, answer)
+        elif block.type == 'NUMBER':
+            if (not isinstance(answer, dict) or not isinstance(answer.get('number'), str)
+                    or len(answer['number']) > MAX_INPUT_LENGTH):
+                raise ParseError(f'Передайте численный ответ текстом длиной до {MAX_INPUT_LENGTH} символов.')
+            answer = {'number': answer['number']}
+            is_correct = grade_number(block.content, answer['number'])
         elif block.type == 'TABLE':
             answer, is_correct = prepare_table_answer(block, answer)
         elif block.type == 'FILL':

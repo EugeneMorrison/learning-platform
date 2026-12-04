@@ -18,8 +18,10 @@ Answer-bearing fields per type:
 - TABLE: `correct_cells`, `feedback_correct`, `feedback_incorrect`.
 """
 
+import random
 import re
 from .matching import student_content as matching_student_content
+from .number_tasks import parse_number, INVALID_NUMBER
 from .table_tasks import student_content as table_student_content
 
 # Gap markers in FILL templates. Same pattern as the frontend's parseTemplate():
@@ -31,7 +33,7 @@ DEFAULT_VISIBLE_TESTS = 2
 
 # Blocks that are tasks: solved or not, counted in "Решено X из Y задач".
 # TEXT is theory. Same set as the lesson viewer's TASK_TYPES.
-TASK_TYPES = ('QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE')
+TASK_TYPES = ('QUIZ', 'CODE', 'FILL', 'SORT', 'MATCH', 'TABLE', 'NUMBER')
 
 
 # -----------------------------------------------------------------------------
@@ -58,6 +60,21 @@ def test_visibility(tests):
 # Student view of content
 # -----------------------------------------------------------------------------
 
+def sample_indices(content, rng):
+    size = content['sample_size']
+    correct = content['correct_answers']
+    key = set(correct)
+    wrong = [i for i in range(len(content['options'])) if i not in key]
+    # Stepik draws the correct count uniformly, then samples each group.
+    count = rng.randint(max(1, size - len(wrong)), min(size, len(correct)))
+    indices = rng.sample(correct, count) + rng.sample(wrong, size - count)
+    if content.get('shuffle_options', True):
+        rng.shuffle(indices)
+    else:
+        indices.sort()
+    return indices
+
+
 def student_content(block_type, content):
     """A copy of `content` without anything that reveals answers."""
     content = dict(content or {})
@@ -69,12 +86,18 @@ def student_content(block_type, content):
         content['tests'] = [t for t, visible in zip(tests, flags) if visible]
         content['hidden_test_count'] = flags.count(False)
     elif block_type == 'QUIZ':
+        if 'sample_size' in content:
+            indices = sample_indices(content, random.SystemRandom())
+            content['options'] = [content['options'][i] for i in indices]
+            content['shuffle_options'] = False
         content.pop('correct_answer', None)
         content.pop('correct_answers', None)
         content.pop('explanation', None)
     elif block_type == 'FILL':
         content['template'] = FILL_GAP_RE.sub('{{}}', content.get('template', '') or '')
         content.pop('explanation', None)
+    elif block_type == 'NUMBER':
+        return {'prompt': content.get('prompt', '')}
     elif block_type == 'TABLE':
         return table_student_content(content)
     elif block_type == 'MATCH':
@@ -107,6 +130,22 @@ def grade_quiz(content, answer):
     return type(selected) is int and selected == content.get('correct_answer')
 
 
+def dropdown_error(content, gaps):
+    if 'blank_options' not in content:
+        return None
+    menus = content['blank_options']
+    if not isinstance(menus, list) or len(menus) != len(gaps):
+        return 'Для каждого пропуска нужен список вариантов.'
+    for menu, gap in zip(menus, gaps):
+        if (not isinstance(menu, list) or len(menu) < 2 or
+                any(not isinstance(s, str) or not s.strip() or s.strip() != s or len(s.splitlines()) != 1 for s in menu)):
+            return 'Выпадающие списки должны содержать минимум два непустых однострочных варианта.'
+        labels = menu if content.get('case_sensitive') else [s.lower() for s in menu]
+        if len(set(labels)) != len(menu) or not set(gap.split('|')).issubset(menu):
+            return 'Варианты в списке должны различаться и включать каждый ответ из шаблона.'
+    return None
+
+
 def fill_blank_results(content, answer):
     """One bool per gap, or [] when the answer doesn't have one value per gap.
 
@@ -119,7 +158,11 @@ def fill_blank_results(content, answer):
         return []
     case_sensitive = content.get('case_sensitive', False)
     results = []
-    for raw, sub in zip(gaps, submitted):
+    menus = content.get('blank_options')
+    for index, (raw, sub) in enumerate(zip(gaps, submitted)):
+        if menus is not None and sub not in menus[index]:
+            results.append(False)
+            continue
         accepted = [a.strip() for a in raw.split('|') if a.strip()]
         value = str(sub or '').strip()
         if not case_sensitive:
@@ -138,6 +181,8 @@ def feedback(block_type, content, answer, is_correct):
     """What a student may see about their own answer. The explanation only after
     a correct answer; for FILL also which gaps are right (never the answers)."""
     result = {}
+    if block_type == 'NUMBER' and isinstance(answer, dict) and parse_number(answer.get('number')) is None:
+        result['comment'] = INVALID_NUMBER
     if block_type in ('SORT', 'MATCH', 'TABLE'):
         field = 'feedback_correct' if is_correct else 'feedback_incorrect'
         if content.get(field):
