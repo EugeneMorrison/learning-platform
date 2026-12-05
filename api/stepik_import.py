@@ -16,6 +16,7 @@ from .block_content import FILL_GAP_RE, dropdown_error
 from .exercise_html import ExerciseFormatError as StepikImportError, import_html, reject, string_value, validate_rich_fill
 
 
+CONVERTER_VERSION = '1'
 MAX_UPLOAD_BYTES = 1024 * 1024
 MAX_TESTS = 100
 LANGUAGE = 'python3.12'

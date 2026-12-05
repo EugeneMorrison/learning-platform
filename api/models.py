@@ -438,6 +438,46 @@ class Block(models.Model):
 # ENROLLMENT MODEL (Student <-> Course Relationship)
 # =============================================================================
 
+class StepikImportSource(models.Model):
+    """Origin of a direct import, not a synchronization relationship.
+
+    Deleted with its block. Native duplication intentionally does not copy this
+    record; moving/editing a block retains the identity of its original import.
+    Older blocks have no record: absence is not evidence of a native origin.
+    """
+    block = models.OneToOneField(Block, primary_key=True, on_delete=models.CASCADE,
+                                 related_name='stepik_import_source')
+    method = models.CharField(max_length=8, choices=[('link', 'OAuth/link'), ('file', 'File')])
+    imported_at = models.DateTimeField(auto_now_add=True)
+    source_step_id = models.PositiveBigIntegerField(null=True, blank=True, db_index=True)
+    source_lesson_id = models.PositiveBigIntegerField(null=True, blank=True)
+    source_position = models.PositiveBigIntegerField(null=True, blank=True)
+    source_course_id = models.PositiveBigIntegerField(null=True, blank=True)
+    converter_version = models.CharField(max_length=32)
+    identity_status = models.CharField(max_length=16, choices=[
+        ('api_verified', 'API verified'), ('file_asserted', 'File asserted'), ('unknown', 'Unknown'),
+    ])
+
+    class Meta:
+        indexes = [models.Index(fields=['source_lesson_id', 'source_position'], name='stepik_source_lesson_pos')]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(**{f'{field}__isnull': True}) | models.Q(**{f'{field}__gt': 0}),
+                                   name=f'stepik_positive_{field}')
+            for field in ('source_step_id', 'source_lesson_id', 'source_position', 'source_course_id')
+        ] + [
+            models.CheckConstraint(
+                condition=(models.Q(method='link', identity_status='api_verified', source_step_id__isnull=False)
+                           | (models.Q(method='file', identity_status='file_asserted')
+                              & (models.Q(source_step_id__isnull=False) | models.Q(source_lesson_id__isnull=False)
+                                 | models.Q(source_position__isnull=False) | models.Q(source_course_id__isnull=False)))
+                           | models.Q(method='file', identity_status='unknown', source_step_id__isnull=True,
+                                      source_lesson_id__isnull=True, source_position__isnull=True,
+                                      source_course_id__isnull=True)),
+                name='stepik_source_identity_status',
+            ),
+        ]
+
+
 class CourseEdit(models.Model):
     """Immutable audit snapshots. UUID references survive lesson/block deletion.
     Only the course's owner may read them, including hidden task settings.

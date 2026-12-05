@@ -253,10 +253,10 @@ class LessonImportTests(StepikUploadSetup, APITestCase):
         self.assertEqual(confirm().status_code, 400)
         self.course.is_published = False
         self.course.save()
-        def fail_second(request, lesson, order, content, kind):
+        def fail_second(request, lesson, order, content, kind, identity):
             if order == 2:
                 raise RuntimeError('Synthetic failure')
-            return create_imported_block(request, lesson, order, content, kind)
+            return create_imported_block(request, lesson, order, content, kind, identity)
         with patch('api.stepik_lesson.create_imported_block', side_effect=fail_second):
             with self.assertRaises(RuntimeError):
                 confirm()
@@ -333,10 +333,10 @@ class LessonImportTests(StepikUploadSetup, APITestCase):
 
     def test_rollback_includes_lesson_blocks_and_history(self):
         result = self.preview(theory_fixture(), choice_fixture())
-        def fail_second(request, lesson, order, content, kind):
+        def fail_second(request, lesson, order, content, kind, identity):
             if order == 2:
                 raise RuntimeError('test failure during import')
-            return create_imported_block(request, lesson, order, content, kind)
+            return create_imported_block(request, lesson, order, content, kind, identity)
         with patch('api.stepik_lesson.create_imported_block', side_effect=fail_second):
             with self.assertRaises(RuntimeError):
                 self.post('import', preview_id=result['preview_id'])

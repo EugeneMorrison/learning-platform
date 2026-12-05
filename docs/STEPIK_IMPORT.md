@@ -94,7 +94,8 @@ and deployment smoke tests, see the [production release procedure](STEPIK_RELEAS
 unpublished course. Preview writes nothing; import validates again and creates
 the block and its edit-history entry in one transaction. Files are limited to
 1 MiB and are not retained. Source IDs, activity, arbitrary metadata and checker
-programs are not copied into native block content.
+programs are not copied into native block content. New imports keep a small,
+separate provenance record (see Phase 2 below); existing blocks are not backfilled.
 
 `api.stepik_import.convert_step_source()` is independent of HTTP and persistence
 and handles the author source for both file and link imports.
@@ -279,3 +280,172 @@ return immediately. The OAuth code exchange runs once.
    For step 10 check that only five options appear, in their original relative
    order. Retry after an incorrect answer, select every correct option in the
    new sample, then reload to see the saved result.
+
+## Phase 2: image inventory and import provenance
+
+These stages do not download images, change URLs, localize historical content,
+or synchronize with Stepik. `convert_step_source()` remains pure and network-free.
+
+### Read-only inventory
+
+`api/stepik_media/references.py` enumerates `img[src]` in the native fields below.
+It parses HTML attributes, never searches all JSON strings for URLs, and does
+not mutate its input. Field paths such as `options[2]` use zero-based indices;
+element numbers count parsed start tags within that field from one.
+
+| Native type | Inspected fields |
+|---|---|
+| TEXT | `html` |
+| QUIZ | `question`, `options[]` |
+| CODE, SORT, MATCH, TABLE, NUMBER | `prompt` |
+| FILL | `prompt`; `template` only when `template_format == 'html'` |
+
+All native QUIZ options are HTML-rendered. The converter escapes plain Stepik
+options, so escaped literal `<img>` text is not enumerated. The component also
+accepts `quiz_options_html=False` for callers with genuinely plain options.
+FILL answers inside `{{...}}` are masked before parsing; ambiguous delimiters
+produce an unscanned diagnostic. Plain FILL templates, code, tests, labels,
+literal answers and explanations are not interpreted as HTML.
+
+The command requires explicit scope. Replace the sample UUID placeholders:
+
+```bash
+python manage.py inventory_stepik_images --course COURSE_UUID
+python manage.py inventory_stepik_images --lesson LESSON_UUID --format json
+python manage.py inventory_stepik_images --block BLOCK_UUID --block ANOTHER_BLOCK_UUID
+python manage.py inventory_stepik_images --all-current --max-blocks 500 --max-seconds 30 --format json
+python manage.py inventory_stepik_images --course COURSE_UUID --hostname ucarecdn.stepik.net
+python manage.py inventory_stepik_images --all-current --local-origin https://uchebus.ru
+```
+
+Repeated UUIDs within a scope are ORed; course, lesson and block scopes are
+intersected. Hostname filters match exact case-insensitive hosts without DNS
+lookups. Limits apply to the inspected scope before hostname filtering.
+
+Defaults are 1,000 blocks, 10,000 findings (references plus diagnostics), 65,536
+characters per field, 1 MiB JSON per block, 32 MiB total JSON and 30 seconds.
+Flags are `--max-blocks`, `--max-findings`, `--max-field-chars`,
+`--max-content-bytes`, `--max-total-bytes`, `--max-seconds`. Oversized content is
+not fetched from SQLite; blocks are read one at a time in UUID order. Time is
+checked between blocks, not enforced as a hard process deadline. A block that
+exceeds the remaining findings budget is reported as unscanned, not partially
+counted. Check `complete`, `stop_reason` and diagnostics before using counts as
+totals. This bounded inventory is not a resumable backfill command.
+
+Categories are `external` (absolute HTTP/S), `protocol-relative`, `relative`,
+`local`, and `unsupported`. Local means a configured media/static path, or that
+path at an explicitly supplied local origin (absolute origins in MEDIA_URL or
+STATIC_URL are also recognized). Other absolute same-site paths remain external.
+Protocol-relative URLs stay in their own category. Classification is syntactic:
+it does not assert that a local file exists or that a URL is safe to download.
+`srcset`, lazy image attributes, picture/source/SVG, CSS image references and
+other unexpected constructs produce diagnostics; they are not expanded into
+supported references or fetched. The CSS check is diagnostic, not a CSS parser.
+
+JSON output includes occurrence and distinct-reference counts, hostname counts,
+affected block/lesson/course counts, field locations and provenance status.
+Distinct references use SHA-256 of the exact parsed attribute value, including
+query and fragment. Reported URLs remove all query strings, fragments and URL
+credentials; unsupported schemes are withheld. Different signed URLs can thus
+have the same display but different `reference_key` values. Paths can still
+contain sensitive information: keep reports in private operator storage, not
+public media, tickets or Git. Reports never contain FILL answers or raw HTML.
+
+`confirmed_import` means the block has a direct-import record, even when a file
+had no source IDs. `identity_status` independently indicates API verification,
+file assertions or missing identity. A block without a record is an
+`unverified_candidate`, regardless of hostname, title, date or order. Neither a
+Stepik CDN URL nor `Course.stepik_id` proves import provenance. Candidate reports
+require author review before any future backfill. Missing provenance tables are
+reported explicitly, allowing inventory before migration; the command never
+creates/migrates a database. No network or media-storage APIs are used.
+
+This command inventories current blocks only, not edit history, saved learner
+snapshots or message contexts. It does not verify remote formats, byte sizes,
+availability or access permissions. There is no raw-URL reporting switch.
+
+### Minimal source tracking
+
+Migration `0031_stepik_import_source` creates only `StepikImportSource`. It has
+no data migration, rewrites no existing content and assigns no legacy origins.
+Apply it through the normal reviewed migration procedure before using the new
+import code; never run it against an active development database for testing.
+
+The block UUID is the one-to-one primary key. The record contains method
+(`link`/`file`), import timestamp, nullable positive 64-bit step/lesson/course
+IDs and original lesson position, converter version (`1`), and identity status:
+
+- `api_verified`: identity obtained from the authenticated API retrieval. A
+  source step ID is required; lesson context comes from the resolved lesson
+  list, or the API source's explicit metadata for direct step links.
+- `file_asserted`: at least one valid identity value is present in the file;
+  these values have not been independently verified with Stepik.
+- `unknown`: a file supplies no valid identity values. The direct import itself
+  is known, but its source identity is not.
+
+Only explicit integer `id`, `lesson`, `position`, and `course` values are read.
+Booleans, numeric strings, zero/negative and out-of-range values are omitted.
+Course identity is preserved only when an already retrieved response explicitly
+provides a single course ID. No additional requests discover course membership.
+`Course.stepik_id`, unit IDs and filenames are never used as substitutes.
+
+Step IDs are indexed but not unique: repeated imports into different blocks
+are legitimate. A composite lesson/position index supports later source lookup.
+Database checks enforce positive-or-null identifiers and valid method/status
+combinations. These are provenance records, with no synchronization state or
+source revision reconciliation.
+
+Individual link previews cache `(content, report, identity)` privately. File
+imports build identity from the submitted file after normal conversion. Lesson
+previews retain `(kind, content, identity)` for each accepted source, with the
+original position even when intervening steps are skipped. Provenance contributes
+to the existing preview-size limit. Confirmation uses that reviewed payload
+without refetching; source, block and existing creation history commit or roll
+back together. Existing owner/draft checks, skip confirmation and lesson receipt
+retry behavior are unchanged. Cache state remains process-local and temporary.
+
+Deleting a block cascades to its provenance; its existing audit history is
+retained according to current history behavior. Editing or moving a block keeps
+the import origin, without asserting that its content still matches Stepik.
+Native duplication deliberately creates no provenance record and does not create
+an independently synchronized source. Historical origin reconstruction and
+provenance lineage for copies are deferred. No provenance fields are added to
+block content, creation snapshots, student serializers or exports. OAuth tokens
+and raw author sources are never stored in the new table.
+
+Before a later download stage, review the privacy consequence of the existing
+public `/media/` behavior: copying a private Stepik image there would make its
+local URL publicly retrievable. This stage does not change media access.
+
+### Local verification
+
+Focused suites: `api.test_stepik_media`, `api.test_stepik_provenance`.
+Regression suites: `api.test_stepik_import`, `api.test_stepik_link`,
+`api.test_stepik_lesson`, `api.test_number_tasks`. Run these through Django's
+test runner, which uses a separate test database. The migration test additionally
+uses a disposable SQLite database in a subprocess and compares existing table
+rows before/after applying and reversing the additive migration.
+
+Verification completed locally on 5 December 2026:
+
+| Check | Result |
+|---|---|
+| New focused suites | 26 passed, zero failures/errors |
+| Final focused + Stepik regression run | 76 passed, 10 opt-in browser tests skipped, zero failures/errors |
+| Recorded broader `api` + `backend` run | 681 passed, 11 opt-in browser tests skipped, zero failures/errors; subsequent inventory edge-case changes were covered by the final focused/regression runs |
+| Migration consistency | `makemigrations --check --dry-run`: no changes detected |
+| Original 838-source course replay | 771 accepted, 67 rejected; unchanged baseline |
+| Whole-lesson replay | 57 lessons, 28 fully compatible; all accepted source IDs and original positions retained; largest confirmation payload 62,737 bytes |
+
+The current local database was inventoried through a disposable copy: 48 blocks,
+two distinct external references in two blocks, one lesson and one course. Both
+hosts were `ucarecdn.stepik.net`; both references remained unverified candidates.
+Inventory of converted accepted corpus sources found 71 distinct external
+references across 34 steps, all on that hostname. No images were downloaded.
+
+Applying migration 0031 to the disposable local database copy preserved every
+existing row and left the provenance table empty. Django's normal post-migration
+hooks added one content type and four permissions. Inventory results were
+unchanged. The original database SHA-256 remained
+`160270247b907bb8db82f817a4e795e0f140afbcabbaec34ca8242087ef2949e`.
+No migration was applied to the active development database or production.

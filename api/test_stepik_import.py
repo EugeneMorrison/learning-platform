@@ -466,10 +466,10 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
             self.assertEqual(page.locator('.lesson-row').count(), 1)
 
             confirm = dialog.get_by_role('button', name='Импортировать 2 шага')
-            def fail_second(request, lesson, order, content, kind):
+            def fail_second(request, lesson, order, content, kind, identity):
                 if order == 2:
                     raise RuntimeError('Synthetic rollback')
-                return create_imported_block(request, lesson, order, content, kind)
+                return create_imported_block(request, lesson, order, content, kind, identity)
             with mock.patch('api.stepik_lesson.create_imported_block', side_effect=fail_second):
                 open_dialog.click()
                 with page.expect_response(lambda r: r.url.endswith('/import-stepik/lesson/')) as failed:

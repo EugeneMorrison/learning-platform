@@ -158,11 +158,19 @@ def get_one(resource, pk, token, retry_budget=None):
 
 def author_source(address, token):
     lesson_id, number = address
+    lesson = None
     if lesson_id is not None:
-        steps = get_one('lessons', lesson_id, token).get('steps')
+        lesson = get_one('lessons', lesson_id, token)
+        steps = lesson.get('steps')
         if not isinstance(steps, list) or not 1 <= number <= len(steps):
             raise StepikAPIError('В уроке Stepik нет шага с такой позицией.')
         number = steps[number - 1]
         if type(number) is not int or number <= 0:
             raise StepikAPIError('В списке шагов Stepik отсутствует идентификатор.')
-    return get_one('step-sources', number, token)
+    source = get_one('step-sources', number, token)
+    if lesson is not None:
+        # Preserve identity already established by the ordered lesson response.
+        source = {**source, 'lesson': lesson_id, 'position': address[1]}
+        if type(lesson.get('course')) is int and 0 < lesson['course'] <= 2**63 - 1:
+            source['course'] = lesson['course']
+    return source

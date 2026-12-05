@@ -1058,7 +1058,8 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
 
         Copies the block directly below itself: new id, same type, a deep copy
         of content (image URLs stay as they are; no files are copied). No
-        progress or attempts are copied. Returns the new block (201), in the
+        progress, attempts or StepikImportSource are copied. A local duplicate
+        is not a direct Stepik import. Returns the new block (201), in the
         same shape as GET /api/blocks/{id}/.
 
         Permissions as for edit/delete: IsAuthenticated + IsAuthor (students

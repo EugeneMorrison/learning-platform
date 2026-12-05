@@ -20,6 +20,7 @@ from .permissions import IsAuthor
 from .serializers import LessonSerializer
 from .stepik_lesson import PREVIEW_SLOTS, import_lesson, lesson_preview, owned_draft_course
 from .stepik_import_views import append_step, owned_draft, prepare_step
+from .stepik_provenance import source_identity
 
 TTL = 600
 CALLBACK = '/api/stepik/oauth/callback/'
@@ -161,7 +162,9 @@ class StepikLinkView(StepikImportLinkView):
         content, report = prepare_step(source)
         lesson_number, step = address
         path = f'lesson/{lesson_number}/step/{step}' if lesson_number else f'step/{step}'
-        return {'report': report, 'url': 'https://stepik.org/' + path}, (content, report)
+        identity = source_identity(source, 'link', lesson_id=lesson_number,
+                                   position=step if lesson_number else None)
+        return {'report': report, 'url': 'https://stepik.org/' + path}, (content, report, identity)
 
 
 class StepikLessonLinkView(StepikImportLinkView):

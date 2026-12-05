@@ -13,10 +13,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .edit_history import record_edit, snapshot
-from .models import Block, Course, Lesson
+from .models import Block, Course, Lesson, StepikImportSource
 from .permissions import IsAuthor
 from .serializers import BlockSerializer
 from .stepik_import import MAX_UPLOAD_BYTES, StepikImportError, convert_step_source
+from .stepik_provenance import source_identity
 
 
 def unique_object(pairs):
@@ -59,17 +60,19 @@ def prepare_step(data):
     return content, report
 
 
-def create_imported_block(request, lesson, order, content, kind):
+@transaction.atomic
+def create_imported_block(request, lesson, order, content, kind, identity):
     serializer = BlockSerializer(data={'lesson': str(lesson.pk), 'type': kind,
                                        'order_index': order, 'content': content},
                                  context={'request': request})
     serializer.is_valid(raise_exception=True)
     block = serializer.save()
+    StepikImportSource.objects.create(block=block, **identity)
     record_edit(request.user, block, 'created', None, snapshot(block))
     return serializer
 
 
-def append_step(request, lesson, content, report):
+def append_step(request, lesson, content, report, identity):
     with transaction.atomic():
         course = get_object_or_404(Course.objects.select_for_update(), pk=lesson.course_id,
                                    author=request.user)
@@ -77,7 +80,7 @@ def append_step(request, lesson, content, report):
             raise ValidationError({'detail': 'Курс уже опубликован. Импорт отменён.'})
         lesson = get_object_or_404(Lesson.objects.select_for_update(), pk=lesson.pk, course=course)
         order = (Block.objects.filter(lesson=lesson).aggregate(last=Max('order_index'))['last'] or 0) + 1
-        serializer = create_imported_block(request, lesson, order, content, report['type'])
+        serializer = create_imported_block(request, lesson, order, content, report['type'], identity)
     return Response({'block': serializer.data, 'report': report}, status=201)
 
 
@@ -105,4 +108,4 @@ class ImportStepikStepView(APIView):
         content, report = prepare_step(data)
         if mode == 'preview':
             return Response({'report': report})
-        return append_step(request, lesson, content, report)
+        return append_step(request, lesson, content, report, source_identity(data, 'file'))

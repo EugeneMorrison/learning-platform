@@ -14,6 +14,7 @@ from .edit_history import record_edit, snapshot
 from .models import Course
 from .serializers import LessonSerializer, block_content_error
 from .stepik_import_views import create_imported_block, prepare_step
+from .stepik_provenance import source_identity
 
 MAX_LESSON_STEPS = 100
 MAX_PREVIEW_BYTES = 2 * 1024 * 1024
@@ -85,7 +86,9 @@ def lesson_preview(lesson_id, token):
             problem = block_content_error(kind, content)
             if problem:
                 raise ValidationError({'detail': problem})
-            blocks.append((kind, content))
+            identity = source_identity(source, 'link', lesson_id=lesson_id, position=position,
+                                       course_id=lesson.get('course'))
+            blocks.append((kind, content, identity))
             row.update(ready=True, native_type=kind, warnings=step_report['warnings'])
         except stepik_client.StepikAPIError as exc:
             row.update(reason=str(exc), stage=exc.stage, retryable=exc.retryable)
@@ -115,6 +118,6 @@ def import_lesson(request, course, title, blocks, skipped):
     if skipped:
         created['stepik_skipped'] = skipped
     record_edit(request.user, lesson, 'created', None, created)
-    for position, (kind, content) in enumerate(blocks, 1):
-        create_imported_block(request, lesson, position, content, kind)
+    for position, (kind, content, identity) in enumerate(blocks, 1):
+        create_imported_block(request, lesson, position, content, kind, identity)
     return Response({'lesson': serializer.data}, status=201)
