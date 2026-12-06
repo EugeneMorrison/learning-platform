@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Daily backup of the learning platform: SQLite database + uploaded media.
+# Daily backup of SQLite, uploaded media, and private Stepik images.
 #
 # Runs on the server as root, from cron (install: docs/BACKUP.md). The site
 # keeps running: the database is copied with SQLite's online backup API inside
@@ -8,8 +8,9 @@
 # Each run creates /root/backups/auto_YYYY-MM-DD_HHMMSSZ/ (time in UTC) with:
 #   db.sqlite3     consistent snapshot that passed PRAGMA integrity_check
 #   media.tar.gz   everything in the media volume (lesson images)
+#   stepik-images.tar.gz   published private images from the database volume
 #   info.txt       when, from which code version, file counts
-#   SHA256SUMS     checksums of the three files above
+#   SHA256SUMS     checksums of the files above
 # No .env and no certificates: secrets are never part of a backup.
 #
 # Retention keeps the 14 newest auto_* folders. Nothing else in /root/backups
@@ -27,6 +28,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 BACKUP_ROOT=/root/backups
 KEEP=14                                     # how many auto_* backups to keep
 MEDIA_VOLUME=learning-platform_media-data   # mounted at /app/media in web
+DB_VOLUME=learning-platform_db-data         # mounted at /app/db in web
 # Dockerfile sets DB_DIR=/app/db (the db-data volume); settings.py uses
 # DB_DIR / 'db.sqlite3'.
 DB_PATH_IN_WEB=/app/db/db.sqlite3
@@ -87,6 +89,11 @@ docker compose ps --status running --services | grep -x web >/dev/null \
     || die "the web container is not running (docker compose ps)"
 docker volume inspect "$MEDIA_VOLUME" >/dev/null \
     || die "docker volume $MEDIA_VOLUME not found"
+docker volume inspect "$DB_VOLUME" >/dev/null \
+    || die "docker volume $DB_VOLUME not found"
+web_id=$(docker compose ps --status running --quiet web)
+[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/db"}}{{.Name}}{{end}}{{end}}' "$web_id")" = "$DB_VOLUME" ] \
+    || die "web is not using the expected database volume"
 mkdir "$WORK_DIR"
 
 # ---- 1. Database ------------------------------------------------------------
@@ -135,18 +142,29 @@ docker run --rm --network none \
 MEDIA_FILES=$(tar -tzf "$WORK_DIR/media.tar.gz" | awk '!/\/$/ { n++ } END { print n + 0 }')
 log "media files: $MEDIA_FILES"
 
+# Only published names are archived. In-progress writes are outside courses/.
+docker run --rm --network none -v "$DB_VOLUME:/db:ro" -v "$WORK_DIR:/out" \
+    "$HELPER_IMAGE" sh -ec '
+        if [ -d /db/stepik-images/courses ]; then
+            tar -czf /out/stepik-images.tar.gz -C /db/stepik-images courses
+        else
+            tar -czf /out/stepik-images.tar.gz -T /dev/null
+        fi'
+tar -tzf "$WORK_DIR/stepik-images.tar.gz" >/dev/null
+
 # ---- 3. info.txt and checksums ----------------------------------------------
 log "Step 3/4: info.txt and SHA256SUMS"
 {
     echo "backup:      $NAME"
     echo "created:     $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
     echo "server:      $(hostname)"
+    echo "backup format: 2"
     echo "git commit:  $(git -C "$PROJECT_DIR" log -1 --format='%h %s' 2>/dev/null || echo unknown)"
     echo "db size:     $(stat -c %s "$WORK_DIR/db.sqlite3") bytes"
     echo "media files: $MEDIA_FILES"
 } > "$WORK_DIR/info.txt"
 # Run in a subshell (parentheses) so the cd does not affect the rest.
-(cd "$WORK_DIR" && sha256sum db.sqlite3 media.tar.gz info.txt > SHA256SUMS)
+(cd "$WORK_DIR" && sha256sum db.sqlite3 media.tar.gz stepik-images.tar.gz info.txt > SHA256SUMS)
 # docker cp and the helper container ignore our umask; make everything 0600.
 chmod 600 "$WORK_DIR"/*
 

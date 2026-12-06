@@ -366,6 +366,7 @@ if len(sys.argv) > 1 and sys.argv[1] == 'test':
 # persistent volume so uploaded images survive container restarts.
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+STEPIK_IMAGE_ROOT = DB_DIR / 'stepik-images'
 
 # Private temporary directory for request-scoped dashboard exports.
 COURSE_EXPORT_ROOT = Path(os.environ.get('COURSE_EXPORT_ROOT', Path(tempfile.gettempdir()) / 'uchebus-exports'))

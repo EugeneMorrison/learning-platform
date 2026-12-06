@@ -4,7 +4,7 @@ The live site keeps everything that matters in two Docker volumes:
 
 | Volume                         | Mounted in `web` at   | Holds                          |
 |--------------------------------|-----------------------|--------------------------------|
-| `learning-platform_db-data`    | `/app/db`             | `db.sqlite3` (all site data)   |
+| `learning-platform_db-data`    | `/app/db`             | SQLite database and private Stepik image storage |
 | `learning-platform_media-data` | `/app/media`          | images uploaded by authors     |
 
 Three scripts protect them:
@@ -26,8 +26,9 @@ Keep a copy of `.env` in your password manager; you need it to rebuild a server.
 |----------------|----------------------------------------------------------------|
 | `db.sqlite3`   | consistent snapshot of the database; passed `PRAGMA integrity_check` |
 | `media.tar.gz` | everything in the media volume                                 |
+| `stepik-images.tar.gz` | published images from `/app/db/stepik-images/courses`, or an empty archive |
 | `info.txt`     | time, server, git commit of the code, DB size, number of images |
-| `SHA256SUMS`   | checksums of the three files above                             |
+| `SHA256SUMS`   | checksums of the files above                                   |
 
 How it is made: a small Python program runs inside the running `web`
 container (`docker compose exec`) and copies the database with SQLite's online
@@ -35,6 +36,24 @@ backup API, so the site never stops. Media is read by a throwaway
 `alpine:3.20` container that mounts the volume read-only. A backup is built in
 `auto_<time>.partial/` and renamed only when every step has passed, so a
 half-finished backup is never mistaken for a good one.
+
+Private Stepik images are archived after the database snapshot from a read-only
+mount of the database volume. The archive excludes the private staging directory.
+Deploy the updated server scripts together and keep `DB_DIR=/app/db` with the
+standard volume name (or update both scripts to match your installation).
+Restore checks the private archive and saves the current images in its safety
+snapshot before replacing them. A legacy backup without the archive restores
+an empty private image store. New backups and safety snapshots record the
+backup format in checksummed `info.txt`. Restore rejects a missing archive or
+checksum for that format. The laptop script already downloads the whole
+backup folder and verifies every checksum. Treat plain copies as private.
+
+**Required before deploying Stage D:** In an isolated Docker environment
+matching production, run the shipped backup script on a volume containing a
+test image, run `restore.sh --check`, then restore to disposable volumes and
+verify the image bytes and owner-only permissions. Also check a legacy backup
+and verify that a new backup with a missing or damaged private archive fails
+`--check`. Record the results before deploying.
 
 **Retention:** after each successful run, only the 14 newest `auto_*` folders
 are kept. It counts backups, not days: extra manual runs also count. Anything

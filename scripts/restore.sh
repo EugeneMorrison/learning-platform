@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore the database and media from a backup made by backup.sh.
+# Restore the database, media and private Stepik images from a backup.
 #
 # Usage (on the server, as root):
 #   scripts/restore.sh --check auto_2026-10-27_000003Z   # verify only, changes nothing
@@ -94,12 +94,28 @@ done
 for file in SHA256SUMS db.sqlite3 media.tar.gz; do
     [ -f "$SRC/$file" ] || die "$file is missing in $SRC"
 done
-# sha256sum --check reads the "hash  name" lines and recomputes every file.
-(cd "$SRC" && sha256sum --check --quiet SHA256SUMS) \
+# Require entries for the files we restore. `sha256sum --check` only verifies
+# entries that are present, and would otherwise accept an incomplete manifest.
+require_checksum() {
+    grep -Eq "^[[:xdigit:]]{64} [ *]$1$" "$SRC/SHA256SUMS" \
+        || die "$2 is missing from SHA256SUMS"
+}
+require_checksum 'db\.sqlite3' db.sqlite3
+require_checksum 'media\.tar\.gz' media.tar.gz
+if [ -e "$SRC/stepik-images.tar.gz" ] || [ -L "$SRC/stepik-images.tar.gz" ] ||
+    { [ -f "$SRC/info.txt" ] && grep -Fxq 'backup format: 2' "$SRC/info.txt"; }; then
+    require_checksum 'info\.txt' info.txt
+    require_checksum 'stepik-images\.tar\.gz' stepik-images.tar.gz
+    [ -f "$SRC/stepik-images.tar.gz" ] || die "stepik-images.tar.gz is missing or not a regular file"
+fi
+(cd "$SRC" && sha256sum --check --strict --quiet SHA256SUMS) \
     || die "checksum mismatch: this backup is damaged, do not use it"
 log "Checksums: ok"
 MEDIA_FILES=$(tar -tzf "$SRC/media.tar.gz" | awk '!/\/$/ { n++ } END { print n + 0 }')
 log "media.tar.gz is readable: $MEDIA_FILES files"
+if [ -f "$SRC/stepik-images.tar.gz" ]; then
+    tar -tzf "$SRC/stepik-images.tar.gz" >/dev/null
+fi
 
 # Use the installed web image without mounting the live DB or loading .env.
 # This also works when recovering from an interrupted restore with web stopped.
@@ -121,7 +137,7 @@ SAFETY_NAME="pre-restore_$(date -u +%Y-%m-%d_%H%M%SZ)"
 SAFETY_DIR="$BACKUP_ROOT/$SAFETY_NAME"
 [ ! -e "$SAFETY_DIR" ] && [ ! -e "$SAFETY_DIR.partial" ] || die "safety snapshot name already exists; retry"
 echo
-echo "This REPLACES the live database and ALL uploaded media with:"
+echo "This REPLACES the live database, uploaded media and private Stepik images with:"
 echo "  $SRC"
 if [ -f "$SRC/info.txt" ]; then sed 's/^/    /' "$SRC/info.txt"; fi
 echo "Web will be stopped while the database and media are replaced."
@@ -199,17 +215,24 @@ mkdir "$SAFETY_DIR.partial"
 # clean stop). :ro = the current data is only read here.
 docker run --rm --network none \
     -v "$DB_VOLUME:/db:ro" -v "$SAFETY_DIR.partial:/out" \
-    "$HELPER_IMAGE" sh -c 'cp /db/db.sqlite3* /out/'
+    "$HELPER_IMAGE" sh -ec '
+        cp /db/db.sqlite3* /out/
+        if [ -d /db/stepik-images/courses ]; then
+            tar -czf /out/stepik-images.tar.gz -C /db/stepik-images courses
+        else
+            tar -czf /out/stepik-images.tar.gz -T /dev/null
+        fi'
 docker run --rm --network none \
     -v "$MEDIA_VOLUME:/media:ro" -v "$SAFETY_DIR.partial:/out" \
     "$HELPER_IMAGE" tar -czf /out/media.tar.gz -C /media .
 {
     echo "backup:      $SAFETY_NAME"
     echo "created:     $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+    echo "backup format: 2"
     echo "note:        live data saved by restore.sh before restoring $SRC_NAME"
     echo "git commit:  $(git -C "$PROJECT_DIR" log -1 --format='%h %s' 2>/dev/null || echo unknown)"
 } > "$SAFETY_DIR.partial/info.txt"
-(cd "$SAFETY_DIR.partial" && sha256sum db.sqlite3* media.tar.gz info.txt > SHA256SUMS)
+(cd "$SAFETY_DIR.partial" && sha256sum db.sqlite3* media.tar.gz stepik-images.tar.gz info.txt > SHA256SUMS)
 chmod 600 "$SAFETY_DIR.partial"/*
 mv -- "$SAFETY_DIR.partial" "$SAFETY_DIR"
 sync -f "$SAFETY_DIR"
@@ -227,6 +250,18 @@ log "Replacing media"
 docker run --rm --network none \
     -v "$MEDIA_VOLUME:/media" -v "$SRC:/backup:ro" \
     "$HELPER_IMAGE" sh -c 'find /media -mindepth 1 -delete && tar -xzf /backup/media.tar.gz -C /media'
+
+log "Replacing private Stepik images"
+docker run --rm --network none -v "$DB_VOLUME:/db" -v "$SRC:/backup:ro" \
+    "$HELPER_IMAGE" sh -ec '
+        umask 077
+        root=/db/stepik-images
+        [ ! -L "$root" ]
+        rm -rf -- "$root"
+        if [ -f /backup/stepik-images.tar.gz ]; then
+            mkdir "$root"
+            tar -xzf /backup/stepik-images.tar.gz -C "$root"
+        fi'
 
 # ---- 6. Verify while the web service is fenced -------------------------------
 # Maintenance is the only deliberate bypass of the normal shared lock.

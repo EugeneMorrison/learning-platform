@@ -629,3 +629,51 @@ matching production and approve permanent storage/access control. Existing
 `/media/` is publicly retrievable; this downloader must not be wired to it as an
 implicit policy decision. Subsequent integration should retain partial-import
 behavior and use the persisted provenance without overwriting author edits.
+
+## Stage D: private image storage
+
+```python
+from api.stepik_media.downloader import download_image
+from api.stepik_media.storage import ImageStorageError, store_image
+
+with download_image(source_url) as result:
+    if "error" not in result:
+        key = store_image(course.pk, result)
+```
+
+`store_image()` accepts a local course UUID or its canonical string and the
+successful Stage C result while its context is open. The returned internal key
+is `courses/<course UUID>/<sha256>.png` relative to `STEPIK_IMAGE_ROOT`.
+It is a filesystem key. Keep it server-side and pass only downloader results to
+the store. The caller is responsible for course authorization. Failures raise
+`ImageStorageError` with one of `invalid_course`, `invalid_result`,
+`unsafe_path`, `integrity`, or `storage_io`.
+
+The store verifies the byte count and SHA-256 while copying to a private staging
+file. It flushes the contents before atomically adding the final name via a
+hard link on the same filesystem. Concurrent duplicates succeed only if the
+existing destination has the expected bytes. A conflicting file is left in
+place for investigation. Identical bytes in separate courses have separate
+files. The API never changes a published file. It rejects links at storage
+directory entries and the destination, and checks for overlap with media and
+static roots. On POSIX, storage directories are owner-only and files are mode
+0600. On Windows, use a private parent directory with ACLs restricted to the
+application account and trusted operators. Storage directories and their
+parents must be controlled by trusted operators and the application.
+
+The default root is `DB_DIR / "stepik-images"`, which resolves to
+`/app/db/stepik-images` in Compose. This reuses the existing `db-data` volume
+mounted by web and keeps private bytes outside `/app/media` and static roots.
+There is no new volume, route, configuration variable, or database migration.
+Keep the Compose `DB_DIR=/app/db` default and use a local filesystem that
+supports hard links. Deploy the updated backup and restore scripts together
+before enabling any storage caller. They archive published keys separately in
+`stepik-images.tar.gz`. Docker backup and restore verification in an isolated
+environment is mandatory before deploying Stage D. Follow the procedure in
+[Backups](BACKUP.md).
+
+An interruption can strand a private staging file, and an I/O error after the
+atomic publish can leave a complete file in place. Retrying the same validated
+image can reuse that complete file. Stage D has no disk quota or automatic
+cleanup beyond removing each attempt's staging file. Serving, HTML rewriting,
+import integration and historical backfill are outside this stage.

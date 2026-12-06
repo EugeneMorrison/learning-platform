@@ -19,6 +19,7 @@ db.sqlite3
 backups/
 db.sqlite3-*
 media/
+stepik-images/
 exports/
 private-exports/
 Uchebus_Stepik_Приложение/
