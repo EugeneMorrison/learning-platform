@@ -1,4 +1,4 @@
-"""Private, write-once storage for successful Stage C results."""
+"""Private, write-once storage for normalized Stepik PNGs."""
 import hashlib
 import os
 from pathlib import Path
@@ -22,8 +22,9 @@ def _is_link(info):
     )
 
 
-def _private_directory(path):
-    path.mkdir(mode=0o700, exist_ok=True)
+def _private_directory(path, *, create=False):
+    if create:
+        path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
     if _is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise ImageStorageError('unsafe_path')
@@ -31,14 +32,29 @@ def _private_directory(path):
         raise ImageStorageError('unsafe_path')
 
 
-def _fingerprint(path, limit, destination=None):
+def _private_root(*, create=False):
+    configured_root = Path(settings.STEPIK_IMAGE_ROOT)
+    root = configured_root.resolve()
+    for public in (settings.MEDIA_ROOT, settings.STATIC_ROOT, *settings.STATICFILES_DIRS):
+        if public:
+            public = Path(public).resolve()
+            if root.is_relative_to(public) or public.is_relative_to(root):
+                raise ImageStorageError('unsafe_path')
+    _private_directory(configured_root, create=create)
+    return root
+
+
+def _open_regular_file(path):
     info = path.lstat()
     if _is_link(info) or not stat.S_ISREG(info.st_mode):
         raise ImageStorageError('unsafe_path')
+    return path.open('rb')
 
+
+def _fingerprint(path, limit, destination=None):
     digest = hashlib.sha256()
     size = 0
-    with path.open('rb') as stream:
+    with _open_regular_file(path) as stream:
         while chunk := stream.read(min(65536, limit + 1 - size)):
             size += len(chunk)
             if size > limit:
@@ -81,21 +97,12 @@ def store_image(course_id, result):
 
     key = f'courses/{course_id}/{digest}.png'
     try:
-        configured_root = Path(settings.STEPIK_IMAGE_ROOT)
-        root = configured_root.resolve()
-        public_roots = (settings.MEDIA_ROOT, settings.STATIC_ROOT, *settings.STATICFILES_DIRS)
-        for public in public_roots:
-            if public:
-                public = Path(public).resolve()
-                if root.is_relative_to(public) or public.is_relative_to(root):
-                    raise ImageStorageError('unsafe_path')
-        # Check the configured entry itself, before using its canonical path.
-        _private_directory(configured_root)
+        root = _private_root(create=True)
         courses = root / 'courses'
         course = courses / course_id
         pending = root / '.pending'
         for directory in (courses, course, pending):
-            _private_directory(directory)
+            _private_directory(directory, create=True)
 
         target = root / key
         temporary = None
@@ -120,3 +127,23 @@ def store_image(course_id, result):
     except (OSError, RuntimeError, ValueError):
         raise ImageStorageError('storage_io') from None
     return key
+
+
+def read_image(course_id, digest):
+    """Read bytes from the normalized image store after the caller authorizes access."""
+    if not isinstance(course_id, UUID) or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ImageStorageError('unsafe_path')
+    try:
+        courses = _private_root() / 'courses'
+        course = courses / str(course_id)
+        for directory in (courses, course):
+            _private_directory(directory)
+        with _open_regular_file(course / f'{digest}.png') as stream:
+            data = stream.read(MAX_BYTES + 1)
+    except (OSError, RuntimeError, ValueError):
+        raise ImageStorageError('storage_io') from None
+    # Stage C validates and normalizes the PNG before Stage D publishes it.
+    if (len(data) > MAX_BYTES or not data.startswith(b'\x89PNG\r\n\x1a\n')
+            or hashlib.sha256(data).hexdigest() != digest):
+        raise ImageStorageError('integrity')
+    return data

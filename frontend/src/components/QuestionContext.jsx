@@ -5,6 +5,7 @@ import { pycharmDarcula } from './pycharmDarcula';
 import { highlightPreBlocks } from '../lib/pythonHighlight';
 import { wrapImages, wrapTables } from '../lib/contentImages';
 import { renderMath } from '../lib/contentMath';
+import { useStepikImages } from '../lib/stepikImages';
 import './Question.css';
 import SortItem from './SortItem';
 import MatchPairs, { MatchItem } from './MatchPairs';
@@ -151,8 +152,9 @@ function Part({ title, collapsible, children }) {
 
 function QuestionContext({ context, collapsible = false }) {
     const type = context.block.type;
+    const imageScope = useStepikImages();
     return (
-        <div className="question-context">
+        <div className="question-context" ref={imageScope} data-stepik-image-scope>
             <Part title={type === 'TEXT' ? 'Теория' : 'Задание'} collapsible={collapsible}>
                 <Task type={type} task={context.task} />
             </Part>

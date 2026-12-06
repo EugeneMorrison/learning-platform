@@ -65,7 +65,7 @@ export default function StepikLessonImport({ courseId, onImported }) {
         try {
             const { data } = await api.post(`/courses/${courseId}/import-stepik/lesson/`, body);
             if (data.authorize_url) setAuthorize(data.authorize_url);
-            else if (data.lesson) onImported(data.lesson);
+            else if (data.lesson) onImported(data.lesson, data.warnings);
             else {
                 setPreview(data);
                 setUrl(data.url);

@@ -28,6 +28,7 @@ const server = await createServer({
             if (id === '\0editor-router') return `
                 export const useParams = () => ({ lessonId: 'lesson' });
                 export const useNavigate = () => globalThis.__blockEditorTest.navigate;
+                export const useLocation = () => ({ state: globalThis.__blockEditorTest.routeState });
                 export const useSearchParams = () => [new URLSearchParams(globalThis.__blockEditorTest.search), globalThis.__blockEditorTest.setSearchParams];
                 export const useBlocker = callback => {
                     globalThis.__blockEditorTest.shouldBlock = callback;
@@ -80,6 +81,7 @@ beforeEach(t => {
     ];
     patches = [];
     fixture.search = '';
+    fixture.routeState = undefined;
     fixture.setSearchParams = t.mock.fn(updater => {
         const params = updater(new URLSearchParams(fixture.search));
         fixture.search = params.size ? `?${params}` : '';
@@ -129,6 +131,14 @@ function enableStepikImport() {
         return response;
     };
 }
+
+test('the imported lesson editor displays image warnings from confirmation', async t => {
+    const warnings = ['Исходные ссылки сохранены.'];
+    fixture.routeState = { stepikImageWarnings: warnings };
+    const renderer = await mount(t);
+    const notice = renderer.root.find(node => node.type === 'ul' && node.props.role === 'status');
+    assert.deepEqual(notice.findAllByType('li').map(item => item.children.join('')), warnings);
+});
 
 test('Stepik upload previews limits, imports an editable block and preserves unsaved drafts', async t => {
     enableStepikImport();

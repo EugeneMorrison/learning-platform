@@ -13,10 +13,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .edit_history import record_edit, snapshot
+from .exercise_html import EXTERNAL_IMAGE_NOTICE
 from .models import Block, Course, Lesson, StepikImportSource
 from .permissions import IsAuthor
-from .serializers import BlockSerializer
+from .serializers import BlockSerializer, block_content_error
 from .stepik_import import MAX_UPLOAD_BYTES, StepikImportError, convert_step_source
+from .stepik_media.localization import localize_blocks
 from .stepik_provenance import source_identity
 
 
@@ -61,26 +63,32 @@ def prepare_step(data):
 
 
 @transaction.atomic
-def create_imported_block(request, lesson, order, content, kind, identity):
+def create_imported_block(request, lesson, order, content, kind, identity, *, block_id=None):
     serializer = BlockSerializer(data={'lesson': str(lesson.pk), 'type': kind,
                                        'order_index': order, 'content': content},
                                  context={'request': request})
     serializer.is_valid(raise_exception=True)
-    block = serializer.save()
+    block = serializer.save(id=block_id) if block_id else serializer.save()
     StepikImportSource.objects.create(block=block, **identity)
     record_edit(request.user, block, 'created', None, snapshot(block))
     return serializer
 
 
 def append_step(request, lesson, content, report, identity):
+    kind = report['type']
+    if problem := block_content_error(kind, content):
+        raise ValidationError({'content': [problem]})
+    [(kind, content, identity, block_id)], warnings = localize_blocks(lesson.course_id, [(kind, content, identity)])
     with transaction.atomic():
         course = get_object_or_404(Course.objects.select_for_update(), pk=lesson.course_id,
-                                   author=request.user)
+                                   author=request.user, author__is_active=True, author__role='AUTHOR')
         if course.is_published:
             raise ValidationError({'detail': 'Курс уже опубликован. Импорт отменён.'})
         lesson = get_object_or_404(Lesson.objects.select_for_update(), pk=lesson.pk, course=course)
         order = (Block.objects.filter(lesson=lesson).aggregate(last=Max('order_index'))['last'] or 0) + 1
-        serializer = create_imported_block(request, lesson, order, content, report['type'], identity)
+        serializer = create_imported_block(request, lesson, order, content, kind, identity, block_id=block_id)
+    report = {**report, 'warnings': [message for message in report['warnings'] if message != EXTERNAL_IMAGE_NOTICE]
+                                     + warnings}
     return Response({'block': serializer.data, 'report': report}, status=201)
 
 

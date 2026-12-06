@@ -29,6 +29,14 @@ def fixture(fmt='PNG', size=(32, 24), mode='RGB', **kwargs):
     return data.getvalue()
 
 
+def normalize_fixture_png(source, output):
+    # Production validation runs in a separate process. In-process fixtures
+    # must restore Pillow's globals before unrelated image tests run.
+    with patch.object(Image, 'MAX_IMAGE_PIXELS', Image.MAX_IMAGE_PIXELS), \
+            patch.object(ImageFile, 'LOAD_TRUNCATED_IMAGES', ImageFile.LOAD_TRUNCATED_IMAGES):
+        return v.validate(source, output)
+
+
 class PrivateFiles(SimpleTestCase):
     def setUp(self):
         self.addCleanup(setattr, Image, 'MAX_IMAGE_PIXELS', Image.MAX_IMAGE_PIXELS)
@@ -154,6 +162,18 @@ class URLAndTransportTests(PrivateFiles):
                 with patch.object(v, 'PinnedConnection', return_value=connection):
                     self.failure(category, v.fetch, URL, path)
                 connection.close.assert_called_once()
+
+    def test_worker_transfer_budget_never_reads_beyond_the_remaining_bytes(self):
+        connection = self.response(b'0123456789')
+        with patch.object(v, 'PinnedConnection', return_value=connection):
+            self.failure('download_size', lambda: v.fetch(URL, self.root / 'limited', byte_budget=4))
+        self.assertEqual((self.root / 'limited').read_bytes(), b'0123')
+        connection.getresponse.return_value.read.assert_called_once_with(4)
+
+        connection = self.response(b'0123', {'Content-Length': '4'})
+        with patch.object(v, 'PinnedConnection', return_value=connection):
+            v.fetch(URL, self.root / 'exact', byte_budget=4)
+        self.assertEqual((self.root / 'exact').read_bytes(), b'0123')
 
 
 class ValidationTests(PrivateFiles):

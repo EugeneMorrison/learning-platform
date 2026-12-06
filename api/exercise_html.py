@@ -7,6 +7,8 @@ from bs4 import BeautifulSoup
 
 from .block_content import FILL_GAP_RE
 
+EXTERNAL_IMAGE_NOTICE = 'Внешние изображения Stepik копируются в УЧЁБУС, если поддерживается источник. Остальные ссылки сохраняются.'
+
 
 class ExerciseFormatError(ValueError):
     pass
@@ -60,7 +62,7 @@ def import_html(value, warnings):
     for image in soup.find_all('img', src=True):
         url = urlsplit(image['src'])
         if url.netloc or url.scheme:
-            warnings.add('Внешние изображения зависят от исходного сайта. Файлы не копируются в УЧЁБУС.')
+            warnings.add(EXTERNAL_IMAGE_NOTICE)
         else:
             warnings.add('Ссылки на локальные изображения откроются относительно УЧЁБУСа. Проверьте их после импорта.')
     return soup.decode() if restyle else prompt

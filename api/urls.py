@@ -2,7 +2,7 @@
 URL routing for API endpoints
 """
 
-from django.urls import path, include
+from django.urls import path, include, re_path
 from rest_framework.routers import DefaultRouter
 from . import views
 from .course_reviews import CourseReviewsView, MyCourseReviewView, ReviewModerationView
@@ -12,6 +12,7 @@ from .code_solutions import CodeSolutionsView
 from .course_export.views import export_course
 from .stepik_import_views import ImportStepikStepView
 from .stepik_link import StepikLessonLinkView, StepikLinkView, oauth_callback
+from .stepik_media.views import StepikImageView
 
 # Router automatically creates URLs for ViewSets
 # Example: router.register('courses', CourseViewSet) creates:
@@ -29,6 +30,8 @@ router.register(r'blocks', views.BlockViewSet, basename='block')
 
 urlpatterns = [
     path('stepik/oauth/callback/', oauth_callback),
+    re_path(r'^blocks/(?P<block_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/stepik-images/'
+            r'(?P<digest>[0-9a-f]{64})\.png\Z', StepikImageView.as_view(), name='stepik-image'),
     path('courses/<uuid:course_id>/import-stepik/lesson/', StepikLessonLinkView.as_view()),
     path('lessons/<uuid:lesson_id>/import-stepik/link/', StepikLinkView.as_view()),
     path('lessons/<uuid:lesson_id>/import-stepik/', ImportStepikStepView.as_view()),

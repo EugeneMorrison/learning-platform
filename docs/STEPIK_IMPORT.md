@@ -101,9 +101,10 @@ separate provenance record (see Phase 2 below); existing blocks are not backfill
 and handles the author source for both file and link imports.
 
 Theory imports Stepik's `block.text` into `TEXT.content.html`. Links, images,
-code examples, and tables use the native rich-text renderer. Images retain their
-original URLs. External images depend on the original host, and relative URLs
-resolve against УЧЁБУС. Editing can normalize markup to the native editor schema.
+code examples, and tables use the native rich-text renderer. Confirmed imports
+localize supported Stepik images. Remaining external images depend on the
+original host, and relative URLs resolve against УЧЁБУС. Editing can normalize
+markup to the native editor schema.
 
 Choice imports the question from `block.text` and reads the options in the
 order recorded in the author's `block.source.options`. Each option must have
@@ -134,7 +135,7 @@ MATCH and SORT labels support plain text or the native label renderer's HTML:
 `blockquote`, `code`, and `abbr` with optional `title`. Other label attributes
 require manual review. Formatted FILL templates open in the native editor with editable HTML and a live
 preview. Edit the surrounding markup and keep each `{{answer|alternative}}` in
-its intended position. Images retain their original references and dimensions.
+its intended position. Image dimensions are preserved during localization.
 Learners see empty fields. Existing plain templates still treat markup as literal text.
 
 Authors can edit the dropdown labels, one per line for each field. Correct labels stay in the private template.
@@ -677,3 +678,113 @@ atomic publish can leave a complete file in place. Retrying the same validated
 image can reuse that complete file. Stage D has no disk quota or automatic
 cleanup beyond removing each attempt's staging file. Serving, HTML rewriting,
 import integration and historical backfill are outside this stage.
+
+## Stage E1: authenticated image delivery
+
+Use `/api/blocks/<block UUID>/stepik-images/<sha256>.png` as the root-relative
+`img[src]` in the block's current HTML. Django uses the existing bearer JWT and
+block read rules. The owning author and enrolled learners can read their lesson
+content, including courses whose authors enrolled learners before publication.
+The public lesson preview grants no image access. The endpoint checks for the
+exact reference in the permitted block HTML and derives the storage course
+from that block. It sends the stored PNG with `Cache-Control: private, no-store`,
+`Vary: Authorization` and `nosniff`.
+
+The React lesson viewer fetches these URLs using the existing Axios client,
+including its JWT refresh flow, and displays the responses with temporary
+browser blob URLs. A plain image request has no bearer header. Stage E2 writes
+the stable URLs during imports. Stage E3.1 extends delivery to the author editor
+and to options from a learner's issued sample.
+
+Stage E3.2 adds private PNGs to offline course exports. Edit history, saved quiz
+attempts and message snapshots can outlive a block or its image reference. The
+endpoint returns 404 when the current reference is gone. Snapshot-aware access
+and asset retention need their own integration.
+
+## Stage E2: localization during confirmation
+
+Confirmed `.step` file imports, individual link imports and whole-lesson link
+imports attempt to copy supported `img[src]` images. The downloader still
+admits only approved HTTPS references on `ucarecdn.stepik.net`. The importer
+replaces only the `src` value of an image that was stored successfully. Other
+markup, exercise data and source provenance stay intact. Stage E3.1 also
+localizes sampled quiz options. Previews fetch no images.
+
+Each confirmation shares a 60-second deadline, 32 distinct downloadable URLs
+and 20 MiB of image response data across its accepted blocks. Duplicate URLs
+share one attempt, including failed attempts. Downloads are sequential and
+use a nonblocking OS lock at `STEPIK_IMAGE_ROOT/.localize.lock`. Web processes
+must share that private filesystem and honor its locks. A busy server imports
+the reviewed content with its external references intact. Worker deadlines and
+body-read budgets are capped by the remaining operation allowance. An
+interrupted transfer with unknown byte usage is charged its full allowance.
+Worker cleanup and synchronous disk operations can extend wall-clock response
+time beyond the deadline.
+
+Failed or skipped copies retain the original reference. Import responses report
+concise warnings without the source URLs. A completed whole-lesson receipt
+replays its warnings without fetching again. Network and storage operations
+finish before the database write transaction. Confirmation rechecks author
+access and draft state under the existing locks and saves the reviewed blocks,
+provenance and creation history together. A canceled or rolled-back save may
+leave unreferenced private files for future cleanup.
+
+## Stage E3.1: rendering and block compatibility
+
+The author editor fetches private PNGs through the existing JWT client. TipTap
+keeps the canonical URL in its document and uses the blob only in the rendered
+node. Quiz options keep their editable text fields and show image previews.
+The formatted fill preview also uses authenticated rendering.
+
+Sampled quiz options are localized at confirmation. To render them, the learner
+viewer sends its existing signed sample ticket in `X-Quiz-Sample`. The endpoint
+accepts only images from that learner's current draw. For restored work, it
+also accepts images still referenced by the block and present in the learner's
+server-verified recorded draw. The server records the proof with new sampled
+submissions and omits it from the progress response. The endpoint returns image
+bytes and exposes neither pool indices nor answer keys. Public assets and
+normal external links continue to render through their existing paths.
+
+Duplicating a block rebinds its own private image URLs to the new block ID and
+reuses the same course files. The duplicate stays usable after the source
+block is edited or deleted. A same-course move keeps the block ID and storage
+scope. Cross-course block and lesson updates reject private-image content.
+Existing links to other blocks and older copies are outside this rebinding.
+
+Public previews show a text placeholder for private images. Edit history and
+question/message views load currently authorized images and use an unavailable
+label when delivery is denied. Deleted or removed references and sampled
+options in message snapshots without a verifiable draw can show that label.
+Before deployment, confirm whether public previews should keep the placeholder
+and whether history and messages should keep current-access-only rendering. A
+public image or durable snapshot policy requires a separate authorized asset
+workflow.
+
+## Stage E3.2: offline course exports
+
+MHTML embeds localized Stepik PNGs as MIME parts referenced by the archived
+lesson HTML. STEP ZIP packages them under `assets/<sha256>.png`. Its unchanged
+schema maps each original image URL to the packaged path in `course.json`.
+The same mapping is used by the administrative folder export. Within each
+artifact, identical PNGs share a single file or MIME part.
+
+The exporter resolves only block-specific references present in the selected
+learner or author snapshot. It reads and verifies the PNG in that course's
+private storage. It uses no image HTTP requests or authentication credentials.
+Private images count toward the existing dashboard asset and output limits.
+MHTML shows a labeled placeholder for missing or invalid images. STEP records
+an explicit null in the asset map. Administrative exports containing private
+images require an output directory outside the public media and static roots.
+
+Accept these temporary limitations before deployment:
+
+- Public previews use placeholders for private imagery. Public display of an
+  image would require a separately approved public asset.
+- History, recorded answers and messages rely on current references and access.
+  Removed or deleted references and unverifiable sampled options can show an
+  unavailable label. Older copies that still point to the original block may
+  also have unavailable images in exports.
+- Cross-course moves of blocks or lessons with private image references are
+  rejected. Same-course moves preserve the references.
+
+Historical retention, garbage collection and backfill remain separate work.

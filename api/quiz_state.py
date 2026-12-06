@@ -13,7 +13,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import ParseError
 
 from .block_content import grade_quiz
-from .quiz_sampling import issued_indices
+from .quiz_sampling import issued_indices, sample_image_proof
 from .models import Attempt, Block, Enrollment, Progress
 
 
@@ -87,6 +87,8 @@ def prepare_quiz_answer(block, raw_answer, user=None):
         if correct and isinstance(explanation, str) and explanation:
             snapshot['explanation'] = explanation
         answer['quiz_snapshot'] = snapshot
+        if sampled:
+            answer['sample_image_proof'] = sample_image_proof(block, user, snapshot['options'])
     return answer, correct
 
 

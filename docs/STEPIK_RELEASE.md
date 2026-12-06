@@ -186,3 +186,40 @@ The web process fetches one lesson plus one author source per position, sequenti
 The web process independently admits two active lesson fetches, including work finishing after a browser disconnect. The limit is 100 positions and 2 MiB of serialized rows and block content per preview. Larger lessons can use single-step import. The separate in-memory cache holds up to 16 lesson confirmations for ten minutes, with eviction under pressure. Fetching and conversion happen before the SQLite write transaction. Confirmation writes the lesson, blocks and history together. SQLite admits one writer at a time. If a simultaneous edit causes a lock error, the transaction rolls back and the receipt can be retried while it remains cached.
 
 The runner has a 1 GiB container limit, four slots, and 256 MiB/5 s per code run. Import previews consume web memory and no runner slot. On a 3 GB machine the remaining RAM also serves Linux, web, SQLite, nginx and Docker. Monitor the host through a representative live import and grading run before broad author access. Build elsewhere if the frontend build competes with live traffic for memory.
+
+## Stage E production release gates
+
+The local Stage E checkpoint does not clear these gates. Rehearse on isolated
+Linux Docker infrastructure with synthetic sources and disposable volumes.
+
+1. **Worker memory and cleanup.** Inspect an image worker's effective 256 MiB
+   address-space limit and run the Linux-only over-limit allocation test.
+   Measure worker termination and reaping during stalled DNS, stalled transfer
+   and image processing, including under representative container load. Verify
+   a bounded response, release of the localization slot, and cleanup of
+   per-job files after supervised failures. Check separately for temporary files
+   left by abrupt parent or host termination. [Downloader limits](STEPIK_IMPORT.md#security-and-limits)
+2. **Linux admission.** Use two web processes sharing the private volume. Verify
+   that one confirmed import localizes images while the other preserves its
+   external URLs and reports the busy warning. Verify the slot can be acquired
+   after completion or timeout. Terminate the web parent during a synthetic
+   download and confirm the inherited Linux lock remains held through worker exit.
+3. **Backup and restore.** Run the real Docker backup, check and restore against
+   disposable volumes with a localized course. Verify checksums, restored PNG
+   bytes, private permissions, authenticated rendering and offline export. Also
+   restore a legacy backup without the private archive and verify that it
+   restores an empty private store. Verify that a current-format backup with a
+   missing or damaged image archive fails validation. [Backup and restore procedure](BACKUP.md)
+4. **Request deadlines.** Exercise near-budget and stalled confirmations for
+   both single-step routes and whole lessons through the deployed HTTP stack.
+   The localization budget is 60 seconds, and each image worker gets at most
+   15 seconds or the remaining budget. Disk writes, worker reaping and the final
+   save add latency. The checked-in nginx upstream read timeouts are 240 seconds
+   for whole lessons and 3600 seconds on the generic location used by single
+   steps. Check actual ingress, browser and any additional proxy timeouts.
+   Verify warnings arrive before a proxy times out and that retrying a lost
+   whole-lesson confirmation recovers the receipt without a second lesson.
+5. **Product policy.** Obtain explicit acceptance of text placeholders in public
+   previews, current-reference and current-access restrictions in history and
+   messages, and the rejection of cross-course moves of blocks or lessons with
+   private images. [Stage E behavior](STEPIK_IMPORT.md#stage-e32-offline-course-exports)

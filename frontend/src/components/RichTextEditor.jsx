@@ -7,6 +7,7 @@ import TextAlign from '@tiptap/extension-text-align';
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics';
 import 'katex/dist/katex.min.css';
 import api from '../api';
+import { isStepikImage, loadStepikImage } from '../lib/stepikImages';
 import FormulaDialog from './FormulaDialog';
 import './RichTextEditor.css';
 
@@ -60,8 +61,25 @@ const ResizableImage = Image.extend({
         if (!create) return null;
         return props => {
             const view = create(props);
+            const source = props.node.attrs.src;
+            if (isStepikImage(source)) {
+                // Keep the document attribute canonical. Only the node view
+                // sees the blob, including during resize, copy and serialization.
+                const cancel = loadStepikImage(source, {
+                    onLoad: url => { view.element.src = url; },
+                    onError: message => {
+                        view.element.alt = [props.node.attrs.alt, message].filter(Boolean).join(' — ');
+                        view.dom.style.visibility = '';
+                        view.dom.style.pointerEvents = '';
+                    },
+                });
+                const destroy = view.destroy.bind(view);
+                view.destroy = () => { cancel(); destroy(); };
+                view.ignoreMutation = mutation => mutation.type !== 'selection';
+            }
             const update = view.update.bind(view);
             view.update = (node, ...rest) => {
+                if (node.attrs.src !== source) return false;
                 if (!update(node, ...rest)) return false;
                 const { width, height } = node.attrs;
                 view.element.style.width = width ? `${width}px` : '';

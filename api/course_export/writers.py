@@ -9,7 +9,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.template.loader import render_to_string
 from slugify import slugify
 
-from .assets import Assets, ExportTooLarge, visit_rich_text
+from .assets import Assets, ExportTooLarge, private_image_references, visit_rich_text
 from .snapshot import STEP_NAMES
 
 
@@ -22,7 +22,7 @@ def write_json(path, value):
 def course_files(course, warn, progress, asset_limit=None):
     from pathlib import PurePosixPath
     target = PurePosixPath(".")
-    assets = Assets(warn, asset_limit)
+    assets = Assets(warn, asset_limit, course_id=course['id'])
     manifest = {key: value for key, value in course.items() if key != 'lessons'}
     manifest.update(format='uchebus-course', schema_version=1, lessons=[])
     if course['cover']:
@@ -42,13 +42,14 @@ def course_files(course, warn, progress, asset_limit=None):
             where = f"Lesson {lesson['id']}, step {step['id']}"
             if step['type'] in STEP_NAMES and isinstance(step['content'], dict):
                 try:
+                    private_images = private_image_references(step)
                     visit_rich_text(step['type'], deepcopy(step['content']),
-                                    lambda value: assets.html(value, where, offline=False))
+                                    lambda value: assets.html(value, where, offline=False, private_images=private_images))
                 except (TypeError, KeyError, AttributeError):
                     warn(f'{where}: unrecognized rich-text configuration')
             yield (directory / filename).as_posix(), step
         yield (directory / "lesson.json").as_posix(), metadata
-    manifest['assets'] = assets.references
+    manifest['assets'] = assets.asset_map()
     manifest['asset_types'] = {}
     for relative, (mime, data) in assets.files.items():
         manifest['asset_types'][relative] = mime
@@ -95,7 +96,7 @@ ARCHIVE_BASE = 'https://uchebus-export.invalid/'
 def write_mhtml(target, course, warn, progress, *, asset_limit=None):
     if course['audience'] != 'learner':
         raise ValueError('MHTML requires a learner snapshot')
-    assets = Assets(warn, asset_limit)
+    assets = Assets(warn, asset_limit, course_id=course['id'])
     cover = course['cover'] and assets.resolve(course['cover'], 'Course cover', storage_name=course['cover'])
     lessons = []
     for number, lesson in enumerate(course['lessons'], 1):
@@ -107,7 +108,9 @@ def write_mhtml(target, course, warn, progress, *, asset_limit=None):
             task = deepcopy(step['content'])
             where = f"Lesson {lesson['id']}, step {step['id']}"
             if task is not None:
-                visit_rich_text(kind, task, lambda value: assets.html(value, where, offline=True))
+                private_images = private_image_references(step)
+                visit_rich_text(kind, task, lambda value: assets.html(value, where, offline=True,
+                                                                     private_images=private_images))
                 if kind == 'CODE':
                     task['examples'] = [(test['input'], test['expected']) for test in task['tests']]
                 elif kind == 'FILL':

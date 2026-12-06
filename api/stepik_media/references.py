@@ -7,6 +7,7 @@ Returned references are private raw values; use public_reference for reports.
 from dataclasses import dataclass
 from collections import Counter
 import hashlib
+from html import unescape
 from html.parser import HTMLParser
 import re
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -19,6 +20,11 @@ HTML_FIELDS = {
     'SORT': ('prompt',), 'MATCH': ('prompt',), 'TABLE': ('prompt',),
     'NUMBER': ('prompt',), 'FILL': ('prompt',),
 }
+ATTRIBUTE = re.compile(r'''\s+([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?''')
+PRIVATE_IMAGE_URL = re.compile(
+    r'/api/blocks/(?P<block_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/'
+    r'stepik-images/(?P<digest>[0-9a-f]{64})\.png'
+)
 
 
 @dataclass(frozen=True)
@@ -27,6 +33,7 @@ class Finding:
     element: int
     construct: str
     reference: str | None = None
+    span: tuple[int, int] | None = None
 
 
 class EnumerationLimit(ValueError):
@@ -48,14 +55,30 @@ def html_fields(kind, content, *, quiz_options_html=True):
 
 
 class ImageParser(HTMLParser):
-    def __init__(self, field, emit):
+    def __init__(self, field, emit, line_offsets=None):
         super().__init__(convert_charrefs=True)
         self.field, self.emit, self.element = field, emit, 0
+        self.line_offsets = line_offsets
+
+    def source_span(self, reference):
+        raw = self.get_starttag_text()
+        cursor = 4  # '<img', case insensitive as recognized by HTMLParser
+        while attribute := ATTRIBUTE.match(raw, cursor):
+            cursor = attribute.end()
+            if attribute[1].lower() != 'src':
+                continue
+            for group in (2, 3, 4):
+                if attribute[group] is not None and unescape(attribute[group]) == reference:
+                    line, column = self.getpos()
+                    offset = self.line_offsets[line - 1] + column
+                    start, end = attribute.span(group)
+                    return offset + start, offset + end
+            break
 
     def handle_starttag(self, tag, attrs):
         self.element += 1
-        def add(construct, reference=None):
-            self.emit(Finding(self.field, self.element, construct, reference))
+        def add(construct, reference=None, span=None):
+            self.emit(Finding(self.field, self.element, construct, reference, span))
         if tag in ('picture', 'source', 'svg', 'image', 'style', 'object', 'embed'):
             add(f'unsupported:{tag}')
         names = Counter(name for name, _ in attrs)
@@ -65,7 +88,10 @@ class ImageParser(HTMLParser):
             if names[name] > 1:
                 add(f'duplicate-attribute:{name}')
             if tag == 'img' and name == 'src':
-                add('img[src]', value or '')
+                span = None
+                if self.line_offsets is not None and names['src'] == 1 and 'srcset' not in names and value:
+                    span = self.source_span(value)
+                add('img[src]', value or '', span)
             elif name == 'srcset' and tag in ('img', 'source'):
                 add(f'unsupported:{tag}[srcset]')
             elif tag == 'img' and name in ('data-src', 'data-srcset', 'data-original'):
@@ -78,8 +104,9 @@ class ImageParser(HTMLParser):
                 add('unsupported:stylesheet')
 
 
-def enumerate_images(kind, content, *, quiz_options_html=True, max_field_chars=65536, max_findings=1000):
-    """Return bounded findings. Never normalize or mutate the supplied content."""
+def enumerate_images(kind, content, *, quiz_options_html=True, max_field_chars=65536, max_findings=1000,
+                     source_spans=False):
+    """Return bounded findings and optionally the original src value offsets."""
     findings = []
     def emit(finding):
         if len(findings) >= max_findings:
@@ -90,15 +117,79 @@ def enumerate_images(kind, content, *, quiz_options_html=True, max_field_chars=6
             emit(Finding(field, 0, 'unscanned:field-size-limit'))
             continue
         if kind == 'FILL' and field == 'template':
-            value = FILL_GAP_RE.sub('uchebusgap', value)
+            # Keep original offsets and line numbers while hiding answer text.
+            value = FILL_GAP_RE.sub(lambda match: re.sub(r'[^\n]', 'x', match[0]), value)
             # Do not expose or parse answers in a malformed legacy template.
             if '{{' in value or '}}' in value:
                 emit(Finding(field, 0, 'unscanned:ambiguous-fill-template'))
                 continue
-        parser = ImageParser(field, emit)
+        offsets = [0, *(match.end() for match in re.finditer('\n', value))] if source_spans else None
+        parser = ImageParser(field, emit, offsets)
         parser.feed(value)
         parser.close()
     return findings
+
+
+def replace_image_sources(kind, content, replacements):
+    """Change only located src values. Return content and whether a field exceeded its limit."""
+    by_field = {}
+    for finding, src in replacements:
+        by_field.setdefault(finding.field, []).append((*finding.span, src))
+    updated = {}
+    skipped = False
+    for field, value in html_fields(kind, content):
+        if field not in by_field:
+            continue
+        parts, offset = [], 0
+        for start, end, src in by_field[field]:
+            parts.extend((value[offset:start], src))
+            offset = end
+        value = ''.join([*parts, value[offset:]])
+        if len(value) <= 65536:
+            updated[field] = value
+        else:
+            skipped = True
+    if not updated:
+        return content, skipped
+    result = content.copy()
+    for field, value in updated.items():
+        if field.startswith('options['):
+            if result['options'] is content['options']:
+                result['options'] = content['options'].copy()
+            result['options'][int(field[8:-1])] = value
+        else:
+            result[field] = value
+    return result, skipped
+
+
+def rebind_private_images(kind, content, original_id, duplicate_id):
+    """Rebind only images owned by the source block of a same-course copy."""
+    if not any('/stepik-images/' in html for _, html in html_fields(kind, content)):
+        return content
+    try:
+        findings = enumerate_images(kind, content, source_spans=True)
+    except EnumerationLimit:
+        return content  # The original is also outside the delivery scan limit.
+    replacements = []
+    for finding in findings:
+        if finding.construct == 'img[src]' and finding.span is not None:
+            match = PRIVATE_IMAGE_URL.fullmatch(finding.reference)
+            if match and match['block_id'] == str(original_id):
+                src = finding.reference.replace(f'/blocks/{original_id}/', f'/blocks/{duplicate_id}/', 1)
+                replacements.append((finding, src))
+    return replace_image_sources(kind, content, replacements)[0]
+
+
+def has_private_images(kind, content):
+    if not any(PRIVATE_IMAGE_URL.search(html) for _, html in html_fields(kind, content)):
+        return False
+    try:
+        findings = enumerate_images(kind, content)
+    except EnumerationLimit:
+        return True
+    return any(finding.construct.startswith('unscanned:') or (
+        finding.construct == 'img[src]' and PRIVATE_IMAGE_URL.fullmatch(finding.reference)
+    ) for finding in findings)
 
 
 def origin(value):

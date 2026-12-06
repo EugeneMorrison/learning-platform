@@ -570,6 +570,13 @@ class ProgressSerializer(serializers.ModelSerializer):
     # block_content.feedback): explanation only when correct; FILL gap results.
     feedback = serializers.SerializerMethodField()
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        answer = data['answer']
+        if isinstance(answer, dict) and 'sample_image_proof' in answer:
+            data['answer'] = {key: value for key, value in answer.items() if key != 'sample_image_proof'}
+        return data
+
     def get_feedback(self, obj):
         if obj.block.type == 'QUIZ' and obj.is_correct is True:
             snapshot = saved_quiz_snapshot(obj.answer)

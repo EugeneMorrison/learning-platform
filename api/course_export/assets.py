@@ -1,10 +1,11 @@
-"""Resolve references through Django media storage without fetching arbitrary URLs."""
+"""Resolve export assets from storage without fetching arbitrary URLs."""
 import base64
 import hashlib
 import mimetypes
 import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from uuid import UUID
 
 from bs4 import BeautifulSoup
 from django.conf import settings
@@ -13,6 +14,9 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.storage import default_storage
 from django.http.request import validate_host
+
+from api.stepik_media.references import EnumerationLimit, PRIVATE_IMAGE_URL, enumerate_images, html_fields
+from api.stepik_media.storage import ImageStorageError, read_image
 
 
 EXTENSIONS = {
@@ -35,13 +39,34 @@ class ExportTooLarge(RuntimeError):
     """The course exceeds the budget for a dashboard download."""
 
 
+def private_image_references(step):
+    """Allow only this step's own images in fields of the exported projection."""
+    kind, content = step['type'], step['content']
+    if not any('/stepik-images/' in html for _, html in html_fields(kind, content)):
+        return set()
+    try:
+        findings = enumerate_images(kind, content)
+    except EnumerationLimit:
+        return set()
+    return {finding.reference for finding in findings if finding.construct == 'img[src]'
+            and (image := PRIVATE_IMAGE_URL.fullmatch(finding.reference))
+            and image['block_id'] == step['id']}
+
+
 class Assets:
-    def __init__(self, warn, byte_limit=None):
+    def __init__(self, warn, byte_limit=None, *, course_id):
         self.warn = warn
         self.byte_limit = byte_limit
+        self.course_id = UUID(course_id)
         self.total_bytes = 0
         self.references = {}
         self.files = {}
+        self.private_paths = {}
+        self.private_omissions = set()
+
+    def asset_map(self):
+        # An out-of-scope use must never prime the cache for the owning step.
+        return dict.fromkeys(sorted(self.private_omissions)) | self.references
 
     def _read_stream(self, stream):
         if self.byte_limit is None:
@@ -99,7 +124,35 @@ class Assets:
         with storage.open(storage_name, 'rb') as source:
             return self._read_stream(source), mime
 
-    def resolve(self, reference, where, *, storage_name=None):
+    def _add_file(self, data, mime, digest):
+        path = f"assets/{digest}{EXTENSIONS.get(mime, '.bin')}"
+        if self.byte_limit is not None and path not in self.files:
+            self.total_bytes += len(data)
+            if self.total_bytes > self.byte_limit:
+                raise ExportTooLarge()
+        self.files.setdefault(path, (mime, data))
+        return path
+
+    def _resolve_private(self, reference, digest, where, private_images):
+        if reference not in private_images:
+            self.warn(f'{where}: asset unavailable (private Stepik image outside this step)')
+            self.private_omissions.add(reference)
+            return None
+        if digest not in self.private_paths:
+            try:
+                data = read_image(self.course_id, digest)
+            except ImageStorageError:
+                self.warn(f'{where}: asset unavailable (private Stepik image missing or invalid)')
+                self.private_paths[digest] = None
+            else:
+                self.private_paths[digest] = self._add_file(data, 'image/png', digest)
+        path = self.private_paths[digest]
+        self.references[reference] = path
+        return path
+
+    def resolve(self, reference, where, *, storage_name=None, private_images=()):
+        if storage_name is None and (match := PRIVATE_IMAGE_URL.fullmatch(reference)):
+            return self._resolve_private(reference, match['digest'], where, private_images)
         if reference in self.references:
             return self.references[reference]
         try:
@@ -110,17 +163,11 @@ class Assets:
             self.warn(f'{where}: asset unavailable ({reason})')
             path = None
         else:
-            digest = hashlib.sha256(data).hexdigest()
-            path = f"assets/{digest}{EXTENSIONS.get(mime, '.bin')}"
-            if self.byte_limit is not None and path not in self.files:
-                self.total_bytes += len(data)
-                if self.total_bytes > self.byte_limit:
-                    raise ExportTooLarge()
-            self.files.setdefault(path, (mime, data))
+            path = self._add_file(data, mime, hashlib.sha256(data).hexdigest())
         self.references[reference] = path
         return path
 
-    def html(self, value, where, *, offline):
+    def html(self, value, where, *, offline, private_images=()):
         if not isinstance(value, str) or '<' not in value:
             return value
         soup = BeautifulSoup(value, 'html.parser')
@@ -166,7 +213,7 @@ class Assets:
                         path = ''
                     if not path.startswith((resource_prefix(settings.MEDIA_URL), resource_prefix(settings.STATIC_URL))):
                         continue  # An ordinary navigation link, not an embedded asset.
-                path = self.resolve(ref, where)
+                path = self.resolve(ref, where, private_images=private_images if tag.name == 'img' and attr == 'src' else ())
                 if offline:
                     if path:
                         tag[attr] = path

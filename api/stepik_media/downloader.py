@@ -16,14 +16,22 @@ DEADLINE_SECONDS = 15
 _slot = Lock()
 
 
-def _run_worker(job, url):
+def _run_worker(job, url, *, deadline=None, byte_budget=None, lock_fd=None):
     worker = Path(__file__).with_name('image_worker.py')
     # No application secrets, proxy variables, PYTHONPATH, or TLS overrides.
     env = {key: os.environ[key] for key in ('SystemRoot', 'WINDIR', 'PATH', 'LANG') if key in os.environ}
     env.update(TMP=str(job), TEMP=str(job), TMPDIR=str(job))
-    started = monotonic()
+    worker_deadline = monotonic() + DEADLINE_SECONDS
+    if deadline is not None:
+        worker_deadline = min(worker_deadline, deadline)
     child = None
     try:
+        if monotonic() >= worker_deadline:
+            return {'error': 'deadline'}
+        payload = {'url': url}
+        if byte_budget is not None:
+            payload['byte_budget'] = byte_budget
+        options = {'pass_fds': (lock_fd,)} if lock_fd is not None and os.name == 'posix' else {}
         # Windows venv python.exe is a launcher. Supervise the actual interpreter
         # so kill()/memory measurements refer to the worker, not its waiting parent.
         executable = sys._base_executable if os.name == 'nt' else sys.executable
@@ -31,11 +39,13 @@ def _run_worker(job, url):
             [executable, '-I', '-B', '-S', str(worker), str(job), sysconfig.get_path('purelib')],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd=job, env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0, **options)
+        remaining = worker_deadline - monotonic()
+        if remaining <= 0:
+            return {'error': 'deadline'}
         output, _ = child.communicate(
-            json.dumps({'url': url}).encode(),
-            timeout=max(0.001, DEADLINE_SECONDS - (monotonic() - started)))
-        if monotonic() - started > DEADLINE_SECONDS:
+            json.dumps(payload).encode(), timeout=remaining)
+        if monotonic() > worker_deadline:
             return {'error': 'deadline'}
         if child.returncode != 0 or len(output) > 4096:
             return {'error': 'worker_failure'}
@@ -60,13 +70,12 @@ def _run_worker(job, url):
 
 
 @contextmanager
-def download_image(url):
+def download_image(url, *, deadline=None, byte_budget=None, lock_fd=None):
     """Yield metadata + private `path`, or {error: category}. Never log URLs.
 
     The context owns and deletes ALL files on exit, including caller exceptions.
-    Copying into permanent storage is deliberately not implemented. Linux workers
-    enforce RLIMIT_AS; Windows development workers do not enforce memory limits.
-    Admission is per process; callers must not launch parallel worker processes.
+    Linux workers enforce RLIMIT_AS. The optional outer deadline and byte budget
+    can only tighten the worker's own limits. Admission here is per process.
     """
     try:
         url = normalized_url(url)
@@ -92,7 +101,7 @@ def download_image(url):
             return
         with temporary as directory:
             job = Path(directory)
-            result = _run_worker(job, url)
+            result = _run_worker(job, url, deadline=deadline, byte_budget=byte_budget, lock_fd=lock_fd)
             (job / 'source').unlink(missing_ok=True)
             if result.get('error'):
                 (job / 'image.png').unlink(missing_ok=True)

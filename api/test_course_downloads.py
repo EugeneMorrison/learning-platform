@@ -241,6 +241,20 @@ class DashboardExportTests(TransactionTestCase):
         self.assertEqual(async_to_sync(self.request)(user=inactive).status_code, 404)
 
     def test_actual_child_and_output_integrity(self):
+        from django.urls import reverse
+        from PIL import Image
+        from api.stepik_media.storage import store_image
+        from api.test_stepik_downloader import normalize_fixture_png
+
+        source, png = self.root / 'source.jpg', self.root / 'image.png'
+        Image.new('RGB', (8, 8), 'blue').save(source)
+        result = normalize_fixture_png(source, png)
+        with override_settings(STEPIK_IMAGE_ROOT=self.root / 'stepik-images'):
+            store_image(self.course.pk, {**result, 'path': str(png.resolve())})
+        block = Block.objects.get(lesson__course=self.course, type='TEXT')
+        image_url = reverse('stepik-image', kwargs={'block_id': block.pk, 'digest': result['sha256']})
+        block.content['html'] += f'<img src="{image_url}" alt="private Stepik asset">'
+        block.save(update_fields=['content'])
         copy_path = self.root / 'db.sqlite3'
         with sqlite3.connect(copy_path) as copied:
             connection.connection.backup(copied)
@@ -257,8 +271,13 @@ class DashboardExportTests(TransactionTestCase):
                 if fmt == 'zip':
                     with ZipFile(target) as archive:
                         self.assertIsNone(archive.testzip())
+                        manifest = json.loads(archive.read('course.json'))
+                        self.assertEqual(archive.read(manifest['assets'][image_url]), png.read_bytes())
                 else:
-                    self.assertEqual(BytesParser(policy=policy.default).parse(target).get_content_type(), 'multipart/related')
+                    message = BytesParser(policy=policy.default).parse(target)
+                    self.assertEqual(message.get_content_type(), 'multipart/related')
+                    self.assertIn(png.read_bytes(), [part.get_payload(decode=True) for part in message.iter_parts()
+                                                     if part.get_content_type() == 'image/png'])
 
     def test_generation_deadline_and_cancellation_reap_child(self):
         original = subprocess.Popen

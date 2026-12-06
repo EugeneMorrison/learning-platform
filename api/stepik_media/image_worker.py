@@ -24,11 +24,19 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from image_validation import Failure, fetch, validate
     job = Path(sys.argv[1])
+    downloaded_bytes = None
     try:
         payload = json.loads(sys.stdin.buffer.read(16385))
-        fetch(payload['url'], job / 'source')
-        result = validate(job / 'source', job / 'image.png')
+        source = job / 'source'
+        if 'byte_budget' in payload:
+            fetch(payload['url'], source, byte_budget=payload['byte_budget'])
+        else:
+            fetch(payload['url'], source)
+        downloaded_bytes = source.stat().st_size
+        result = validate(source, job / 'image.png')
     except Failure as exc:
+        if downloaded_bytes is None:
+            downloaded_bytes = exc.downloaded_bytes
         result = {'error': exc.category}
     except MemoryError:
         result = {'error': 'resource_limit'}
@@ -36,6 +44,8 @@ def main():
         # Exception messages may contain URL queries or remote payloads.
         result = {'error': 'worker_failure'}
     result['memory_limit_enforced'] = limited
+    if downloaded_bytes is not None:
+        result['downloaded_bytes'] = downloaded_bytes
     result['processing_seconds'] = round(time.monotonic() - started, 4)
     if limited:
         result['peak_rss_bytes'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024

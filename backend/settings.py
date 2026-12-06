@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from corsheaders.defaults import default_headers
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -264,6 +265,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = [
 ]
 
 CORS_ALLOW_ALL_ORIGINS = True  # Should be there from before
+CORS_ALLOW_HEADERS = (*default_headers, 'x-quiz-sample')
 
 # REST Framework settings
 REST_FRAMEWORK = {

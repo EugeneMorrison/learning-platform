@@ -5,16 +5,24 @@ from unittest import skipUnless
 from unittest.mock import patch
 from email import policy
 from email.parser import BytesParser
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urljoin
+from zipfile import ZipFile
 
 from bs4 import BeautifulSoup
 from django.core.management import call_command, CommandError
 from django.test import TestCase, override_settings
+from django.urls import reverse
+from PIL import Image
 
+from api.course_export.assets import ExportTooLarge
+from api.course_export.snapshot import extract_course
+from api.course_export.writers import write_mhtml, write_zip
 from api.models import Block, Course, Lesson, Progress, User
+from api.stepik_media.storage import read_image, store_image
+from api.test_stepik_downloader import normalize_fixture_png
 
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN1kAAAAASUVORK5CYII=')
@@ -57,12 +65,38 @@ class CourseExportTests(TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         media = self.root / 'media'
-        self.enterContext(override_settings(MEDIA_ROOT=media, MEDIA_URL='/media/', ALLOWED_HOSTS=['testserver']))
+        self.enterContext(override_settings(MEDIA_ROOT=media, MEDIA_URL='/media/', ALLOWED_HOSTS=['testserver'],
+                                            STEPIK_IMAGE_ROOT=self.root / 'private-images'))
         for name in ['covers/picture.png', 'lesson_images/picture.png']:
             file = media / name
             file.parent.mkdir(parents=True)
             file.write_bytes(PNG)
         self.err = StringIO()
+
+    def private_png(self, *courses):
+        source, output = self.root / 'source.jpg', self.root / 'normalized.png'
+        Image.new('RGB', (8, 8), 'blue').save(source)
+        result = normalize_fixture_png(source, output)
+        for course in courses:
+            store_image(course.pk, {**result, 'path': str(output.resolve())})
+        return result['sha256'], output.read_bytes()
+
+    @staticmethod
+    def private_url(block, digest):
+        return reverse('stepik-image', kwargs={'block_id': block.pk, 'digest': digest})
+
+    def add_private_step(self, digest, *, position=70):
+        block = Block.objects.create(lesson=self.first, order_index=position, type='TEXT', content={})
+        url = self.private_url(block, digest)
+        block.content = {'html': f'<p><b>Stepik diagram</b><img src="{url}" alt="offline Stepik fixture"></p>'}
+        block.save(update_fields=['content'])
+        return block, url
+
+    def zip_snapshot(self, author=False, **options):
+        stream = BytesIO()
+        course = extract_course(str(self.course.pk), author, self.err.write)
+        write_zip(stream, course, self.err.write, lambda _: None, **options)
+        return ZipFile(stream)
 
     def export(self, fmt='folder', *flags, identifier=None):
         return Path(call_command('export_course', identifier or str(self.course.pk), '--format', fmt,
@@ -165,10 +199,97 @@ class CourseExportTests(TestCase):
         self.assertFalse(soup.select('script, iframe, link, [srcset]'))
         self.assertIn('asset unavailable', self.err.getvalue())
 
+    def test_private_png_is_available_offline_and_deduplicated_in_both_formats(self):
+        digest, png = self.private_png(self.course)
+        block, first = self.add_private_step(digest)
+        quiz = Block.objects.create(lesson=self.first, order_index=71, type='QUIZ', content={})
+        second = self.private_url(quiz, digest)
+        quiz.content = {'question': 'Choose', 'options': [f'<img src="{second}" alt="sample">', 'other', 'undrawn'],
+                        'multiple_answers': True, 'sample_size': 2, 'correct_answers': [0]}
+        quiz.save(update_fields=['content'])
+        Block.objects.create(lesson=self.first, order_index=69, type='TEXT',
+                             content={'html': f'<img src="{first}" alt="wrong block">'})
+        relative = f'assets/{digest}.png'
+        with patch('api.block_content.sample_indices', return_value=[0, 1]), \
+                patch('api.course_export.assets.read_image', wraps=read_image) as read:
+            for author in (False, True):
+                with self.zip_snapshot(author, asset_limit=len(PNG) + len(png)) as archive:
+                    manifest = json.loads(archive.read('course.json'))
+                    self.assertEqual(manifest['assets'][first], relative)
+                    self.assertEqual(manifest['assets'][second], relative)
+                    self.assertEqual(manifest['asset_types'][relative], 'image/png')
+                    self.assertEqual(archive.read(relative), png)
+                    steps = {row['id']: row['content'] for name in archive.namelist() if name.endswith('.step')
+                             for row in [json.loads(archive.read(name))]}
+                    self.assertEqual(steps[str(block.pk)], block.content)
+                    self.assertEqual(steps[str(quiz.pk)]['options'][0], quiz.content['options'][0])
+                    self.assertEqual('undrawn' in steps[str(quiz.pk)]['options'], author)
+                    self.assertEqual('correct_answers' in steps[str(quiz.pk)], author)
+            archive = BytesParser(policy=policy.default).parsebytes(self.export('mhtml').read_bytes())
+        self.assertEqual(read.call_count, 3)  # Once per artifact despite two block URLs.
+        _, document, *assets = archive.iter_parts()
+        soup = BeautifulSoup(document.get_content(), 'html.parser')
+        img_sources = [soup.find('img', alt=label)['src'] for label in ('offline Stepik fixture', 'sample')]
+        self.assertEqual(img_sources, [relative, relative])
+        location = urljoin(document['Content-Location'], relative)
+        matching = [part for part in assets if part['Content-Location'] == location]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(matching[0].get_payload(decode=True), png)
+        self.assertNotIn('/stepik-images/', document.get_content())
+        self.assertNotIn('undrawn', document.get_content())
+        self.assertIn('Изображение недоступно: wrong block', soup.get_text())
+
+    def test_missing_and_out_of_scope_private_images_are_reported_without_reading_other_courses(self):
+        other = Course.objects.create(author=self.course.author, title='Other course')
+        lesson = Lesson.objects.create(course=other, title='Other lesson', order_index=1)
+        foreign_block = Block.objects.create(lesson=lesson, order_index=1, type='TEXT', content={})
+        digest, _ = self.private_png(other)
+        foreign_url = self.private_url(foreign_block, digest)
+        foreign_block.content = {'html': f'<img src="{foreign_url}">'}
+        foreign_block.save(update_fields=['content'])
+        block, missing = self.add_private_step(digest)
+        block.content['html'] += f'<img src="{foreign_url}" alt="wrong course">'
+        block.save(update_fields=['content'])
+
+        with self.zip_snapshot() as archive:
+            manifest = json.loads(archive.read('course.json'))
+            self.assertIsNone(manifest['assets'][missing])
+            self.assertIsNone(manifest['assets'][foreign_url])
+            self.assertNotIn(f'assets/{digest}.png', archive.namelist())
+        archive = BytesParser(policy=policy.default).parsebytes(self.export('mhtml').read_bytes())
+        doc = list(archive.iter_parts())[1].get_content()
+        self.assertIn('Изображение недоступно: offline Stepik fixture', doc)
+        self.assertIn('Изображение недоступно: wrong course', doc)
+        self.assertNotIn('/stepik-images/', doc)
+        self.assertIn('private Stepik image missing or invalid', self.err.getvalue())
+        self.assertIn('private Stepik image outside this step', self.err.getvalue())
+
+    def test_private_pngs_count_toward_both_asset_budgets(self):
+        digest, png = self.private_png(self.course)
+        self.add_private_step(digest)
+        options = {'asset_limit': len(PNG) + len(png) - 1}
+        with self.assertRaises(ExportTooLarge):
+            self.zip_snapshot(**options)
+        course = extract_course(str(self.course.pk), False, self.err.write)
+        with self.assertRaises(ExportTooLarge):
+            write_mhtml(BytesIO(), course, self.err.write, lambda _: None, **options)
+
+    def test_cli_learner_exports_with_private_images_refuse_public_output(self):
+        digest, _ = self.private_png(self.course)
+        self.add_private_step(digest)
+        output = self.root / 'media' / 'exports'
+        for fmt in ('folder', 'mhtml'):
+            with self.assertRaisesMessage(CommandError, 'private output directory'):
+                call_command('export_course', self.course.slug, '--format', fmt, '--output-dir', str(output))
+        self.assertFalse(output.exists())
+
     @skipUnless(os.environ.get('UCHEBUS_TEST_MHTML_BROWSERS'), 'opt-in Chrome and Edge integration test')
     def test_syllabus_click_scrolls_in_the_same_offline_document(self):
         import asyncio
         from playwright.sync_api import sync_playwright
+
+        digest, _ = self.private_png(self.course)
+        self.add_private_step(digest)
 
         # Enough space before and after the heading to distinguish a real jump
         # from a click that merely leaves a short document in the viewport.
@@ -194,6 +315,7 @@ class CourseExportTests(TestCase):
                         top = 'el => el.getBoundingClientRect().top'
                         self.assertGreater(heading.evaluate(top), 600)
                         self.assertGreater(frame.locator('img').first.evaluate('el => el.naturalWidth'), 0)
+                        self.assertEqual(frame.get_by_alt_text('offline Stepik fixture').evaluate('el => el.naturalWidth'), 8)
                         document_requests = []
                         page.on('request', lambda r: document_requests.append(r.url) if r.is_navigation_request() else None)
                         frame.locator('nav a').last.click()

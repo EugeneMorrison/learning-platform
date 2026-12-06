@@ -192,7 +192,7 @@ function QuizAttempt({ content, blockId, quizRevision, savedProgress, number, on
             )}
 
             {multiple && <p className="lesson-block__label">Выберите все правильные варианты ответа.</p>}
-            <div className={isCorrect ? 'quiz-options quiz-options--locked' : 'quiz-options'}>
+            <div className={isCorrect ? 'quiz-options quiz-options--locked' : 'quiz-options'} data-quiz-sample={content.sample_ticket}>
                 {order.map(({ text, originalIndex }) => (
                     <button
                         key={originalIndex}

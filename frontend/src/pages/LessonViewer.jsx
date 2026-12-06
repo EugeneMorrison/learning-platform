@@ -18,6 +18,7 @@ import QuestionModal from '../components/QuestionModal';
 import LessonProgress from '../components/LessonProgress';
 import DiscussionPanel from '../components/DiscussionPanel';
 import { watchFigureOverflow } from '../lib/contentImages';
+import { watchStepikImages } from '../lib/stepikImages';
 import { useSetLessonBar } from '../lib/lessonBar';
 import './LessonViewer.css';
 
@@ -69,6 +70,7 @@ function LessonViewer() {
     const [discussionCounts, setDiscussionCounts] = useState({});
     const [discussionReports, setDiscussionReports] = useState({});
     const codeRefetchSeq = useRef({}); // block id → number of its latest read-back
+    const lessonPageRef = useRef(null);
 
     // The one source of truth for "solved" on this page (is_correct, as in the
     // lessons panel and course_completed). The app header counts X from it.
@@ -179,6 +181,11 @@ function LessonViewer() {
         if (loading) return undefined;
         return watchFigureOverflow(document.querySelector('.lesson-page'));
     }, [loading, blocks]);
+
+    useEffect(() => {
+        if (loading || error) return undefined;
+        return watchStepikImages(lessonPageRef.current);
+    }, [loading, error]);
 
     // "#block-<id>" (back from the editor, «Открыть задание» on a question in
     // the chat): the browser's own hash scroll fires before the blocks have
@@ -444,7 +451,7 @@ function LessonViewer() {
         <div className={discussionBlock ? 'lesson-viewer lesson-viewer--discussion' : 'lesson-viewer'}>
             {canEdit && <FloatingLessonNav previousLessonId={lesson.previous_lesson_id} nextLessonId={lesson.next_lesson_id}
                 topRef={topNavRef} bottomRef={bottomNavRef} />}
-            <div className="page page--narrow lesson-page">
+            <div className="page page--narrow lesson-page" ref={lessonPageRef} data-stepik-image-scope>
 
                 {/* The author can open the editor from the regular lesson view. */}
                 {canEdit && (

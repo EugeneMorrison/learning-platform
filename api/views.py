@@ -64,6 +64,7 @@ from .serializers import (
     display_name,
 )
 from .course_export.access import can_export_any_course
+from .stepik_media.references import has_private_images, rebind_private_images
 from .permissions import (
     IsAuthor,
     IsOwnerOrReadOnly,
@@ -630,6 +631,17 @@ class LessonViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
     serializer_class = LessonSerializer
     parent_field = 'course'
 
+    def perform_update(self, serializer):
+        self.check_parent_owner(serializer)
+        destination = serializer.validated_data.get('course')
+        if destination is not None:
+            lesson = Lesson.objects.select_for_update().get(pk=serializer.instance.pk)
+            if destination.pk != lesson.course_id and any(
+                has_private_images(kind, content) for kind, content in lesson.blocks.values_list('type', 'content')
+            ):
+                raise ParseError(gettext('Урок с частными изображениями Stepik нельзя перенести в другой курс.'))
+        super().perform_update(serializer)
+
     def get_serializer_class(self):
         # The single-lesson read adds next_lesson_id for the viewer's navigation.
         if self.action == 'retrieve':
@@ -956,6 +968,14 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
         transaction as the save. Also for a PATCH of `type` alone."""
         old_type = serializer.instance.type
         with transaction.atomic():
+            self.check_parent_owner(serializer)
+            destination = serializer.validated_data.get('lesson')
+            if destination is not None and destination.course_id != serializer.instance.lesson.course_id:
+                block = serializer.instance
+                changes = serializer.validated_data
+                if (has_private_images(block.type, block.content)
+                        or has_private_images(changes.get('type', block.type), changes.get('content', block.content))):
+                    raise ParseError(gettext('Блок с частными изображениями Stepik нельзя перенести в другой курс.'))
             super().perform_update(serializer)
             block = serializer.instance
             if block.type != old_type:
@@ -1056,8 +1076,8 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
         """
         POST /api/blocks/{id}/duplicate/  (lesson editor's "Копировать")
 
-        Copies the block directly below itself: new id, same type, a deep copy
-        of content (image URLs stay as they are; no files are copied). No
+        Copies the block directly below itself and rebinds its private image URLs
+        to the new block ID. Both blocks use the same course files. No
         progress, attempts or StepikImportSource are copied. A local duplicate
         is not a direct Stepik import. Returns the new block (201), in the
         same shape as GET /api/blocks/{id}/.
@@ -1069,6 +1089,10 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
         """
         original = self.get_object()
         with transaction.atomic():
+            Course.objects.select_for_update().get(pk=original.lesson.course_id)
+            original = get_object_or_404(Block.objects.select_for_update(), pk=original.pk,
+                                         lesson__course_id=original.lesson.course_id,
+                                         lesson__course__author=request.user)
             # Work from the position in the lesson's ordered blocks, so gaps
             # in order_index don't matter.
             siblings = list(
@@ -1077,6 +1101,8 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
                 .order_by('order_index')
             )
             position = next(i for i, b in enumerate(siblings) if b.pk == original.pk)
+            duplicate_id = uuid.uuid4()
+            content = rebind_private_images(original.type, copy.deepcopy(original.content), original.pk, duplicate_id)
             shift_down(siblings[position + 1:])
             # Same validation as a block created in the editor; a failure here
             # rolls the shift back.
@@ -1084,10 +1110,10 @@ class BlockViewSet(EditHistoryMixin, ParentOwnerMixin, viewsets.ModelViewSet):
                 'lesson': original.lesson_id,
                 'type': original.type,
                 'order_index': siblings[position].order_index + 1,
-                'content': copy.deepcopy(original.content),
+                'content': content,
             })
             serializer.is_valid(raise_exception=True)
-            serializer.save()
+            serializer.save(id=duplicate_id)
             record_edit(request.user, serializer.instance, 'duplicated', None, snapshot(serializer.instance))
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 

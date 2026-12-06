@@ -19,6 +19,7 @@ MAX_DIMENSION = 8192
 class Failure(Exception):
     def __init__(self, category):
         self.category = category
+        self.downloaded_bytes = None
         super().__init__(category)
 
 
@@ -78,12 +79,14 @@ class PinnedConnection(http.client.HTTPConnection):
             raise
 
 
-def fetch(url, destination):
+def fetch(url, destination, *, byte_budget=None):
+    budget = MAX_BYTES + 1 if byte_budget is None else min(byte_budget, MAX_BYTES + 1)
     parsed = urlsplit(normalized_url(url))
     target = parsed.path or '/'
     if parsed.query:
         target += '?' + parsed.query
     connection = PinnedConnection(HOST, timeout=15)
+    total = 0
     try:
         # Fixed headers only. http.client ignores proxy and credential environment variables.
         connection.request('GET', target, headers={'Accept': 'image/png,image/jpeg,image/webp',
@@ -96,23 +99,28 @@ def fetch(url, destination):
         if response.getheader('Content-Encoding', 'identity').lower() != 'identity':
             raise Failure('content_encoding')
         length = response.getheader('Content-Length')
-        if length is not None and (not length.isascii() or not length.isdecimal()):
+        if length is not None and (not length.isascii() or not length.isdecimal()
+                                   or response.getheader('Transfer-Encoding') is not None):
             raise Failure('invalid_response')
         expected = int(length) if length is not None else None
-        if expected is not None and expected > MAX_BYTES:
+        if expected is not None and expected > min(MAX_BYTES, budget):
             raise Failure('download_size')
-        total = 0
         with destination.open('xb') as output:
-            while True:
-                chunk = response.read(min(65536, MAX_BYTES + 1 - total))
+            while total < budget:
+                chunk = response.read(min(65536, budget - total))
                 if not chunk:
                     break
                 total += len(chunk)
                 if total > MAX_BYTES:
                     raise Failure('download_size')
                 output.write(chunk)
+        if total == budget and expected != total:
+            raise Failure('download_size')
         if not total or (expected is not None and expected != total):
             raise Failure('truncated_download')
+    except Failure as exc:
+        exc.downloaded_bytes = total
+        raise
     except ssl.SSLError:
         raise Failure('tls') from None
     except socket.gaierror:

@@ -14,6 +14,7 @@ from .edit_history import record_edit, snapshot
 from .models import Course
 from .serializers import LessonSerializer, block_content_error
 from .stepik_import_views import create_imported_block, prepare_step
+from .stepik_media.localization import localize_blocks
 from .stepik_provenance import source_identity
 
 MAX_LESSON_STEPS = 100
@@ -27,7 +28,8 @@ def owned_draft_course(request, course_id, *, lock=False):
     if not request.user.is_active:
         raise PermissionDenied()
     courses = Course.objects.select_for_update() if lock else Course.objects.all()
-    course = get_object_or_404(courses, pk=course_id, author=request.user)
+    course = get_object_or_404(courses, pk=course_id, author=request.user,
+                               author__is_active=True, author__role='AUTHOR')
     if course.is_published:
         raise ValidationError({'detail': 'Импорт доступен только в неопубликованный курс.'})
     return course
@@ -107,8 +109,14 @@ def lesson_preview(lesson_id, token):
     return report, (title, blocks, skipped) if blocks and 'problem' not in report else None
 
 
-@transaction.atomic
 def import_lesson(request, course, title, blocks, skipped):
+    blocks, warnings = localize_blocks(course.pk, blocks)
+    with transaction.atomic():
+        serializer = save_lesson(request, course, title, blocks, skipped)
+    return Response({'lesson': serializer.data, **({'warnings': warnings} if warnings else {})}, status=201)
+
+
+def save_lesson(request, course, title, blocks, skipped):
     course = owned_draft_course(request, course.pk, lock=True)
     order = (course.lessons.aggregate(last=Max('order_index'))['last'] or 0) + 1
     serializer = LessonSerializer(data={'course': course.pk, 'title': title, 'order_index': order})
@@ -118,6 +126,9 @@ def import_lesson(request, course, title, blocks, skipped):
     if skipped:
         created['stepik_skipped'] = skipped
     record_edit(request.user, lesson, 'created', None, created)
-    for position, (kind, content, identity) in enumerate(blocks, 1):
-        create_imported_block(request, lesson, position, content, kind, identity)
-    return Response({'lesson': serializer.data}, status=201)
+    for position, (kind, content, identity, block_id) in enumerate(blocks, 1):
+        if block_id:
+            create_imported_block(request, lesson, position, content, kind, identity, block_id=block_id)
+        else:
+            create_imported_block(request, lesson, position, content, kind, identity)
+    return serializer

@@ -1,4 +1,5 @@
 """Issue reproducible quiz draws without sending the answer key or pool indices."""
+import json
 import random
 import secrets
 
@@ -7,6 +8,13 @@ from django.utils.crypto import salted_hmac
 from rest_framework.exceptions import ParseError
 from .block_content import sample_indices
 from .models import Progress
+
+
+def sample_image_proof(block, user, options):
+    # Other block types may accept arbitrary answer metadata. Only the quiz
+    # grader can vouch that these options were issued to this learner.
+    return salted_hmac(f'quiz-sample-images:{block.pk}:{user.pk}', json.dumps(options),
+                       algorithm='sha256').hexdigest()
 
 
 def sample_signer(block, user):

@@ -682,7 +682,9 @@ function CoursePage() {
 
                 {isOwner && user.role === 'AUTHOR' && course.is_published === false && (
                     <StepikLessonImport key={courseId} courseId={courseId}
-                        onImported={lesson => navigate(`/lesson/${lesson.id}/edit/`)} />
+                        onImported={(lesson, warnings) => navigate(`/lesson/${lesson.id}/edit/`, {
+                            state: { stepikImageWarnings: warnings },
+                        })} />
                 )}
                 {isOwner && showLessonForm && (
                     <form onSubmit={handleAddLesson} className="inline-form">

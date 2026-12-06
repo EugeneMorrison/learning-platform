@@ -102,7 +102,7 @@ The restore script retains its persistent maintenance marker, exclusive SQLite s
 
 The November 22 production backup contains 161 distinct Stepik CDN image references (178 occurrences) and six distinct localhost image references. The inspected rich-text fields contain external images, with no external video/audio/player sources detected. Missing instructional images can prevent complete offline reading. Existing MHTML exports replace unavailable images with placeholders; structured exports retain original references and record null asset mappings.
 
-For Stepik images, implement an explicit author-reviewed import that copies permitted images into uploaded media and rewrites references. Such an importer needs an allowlist, redirect/DNS checks, type and size limits, and a record of provenance. Export-time fetching would add network variability and SSRF exposure. None of the six localhost image paths matches a file in the downloaded media archive. Ask the author to supply these originals, then upload them and replace the references with relative media URLs. These content repairs are proposed separately and have not been applied to production.
+New Stepik imports can localize permitted images into the private image store. Stage E3.2 packages those files directly from storage. The findings above describe older references in the backup. Those references are still external. None of the six localhost image paths matches a file in the downloaded media archive, so they need author-supplied originals. [Stepik import and private image delivery](STEPIK_IMPORT.md)
 
 ## Administrative command
 
@@ -112,7 +112,7 @@ python manage.py export_course python-basics --format folder --output-dir ./expo
 python manage.py export_course python-basics --format folder --author-materials --output-dir ./private-exports
 ```
 
-The operator needs filesystem and database access. The command stages files beside the destination and refuses to overwrite an existing export. Author exports require a private destination outside media/static. CLI exports retain explicit operator-controlled output and do not use the dashboard download limits. Use a consistent database/media snapshot when concurrent editing matters.
+The operator needs filesystem and database access. The command stages files beside the destination and refuses to overwrite an existing export. Author exports and exports containing private Stepik images require a private destination outside media and static roots. CLI exports retain explicit operator-controlled output and do not use the dashboard download limits. Use a consistent database, media and private image storage snapshot when concurrent editing matters.
 
 ## MHTML reading copy
 
@@ -153,7 +153,7 @@ All manifests and `.step` files are UTF-8 JSON. A reader should check `format ==
 
 **Learner mode** stores the platform's learner-facing representation. Coding tests contain only visible input/output examples, using the platform's visibility rule for legacy tests. Sorting items and matching columns use their learner order, quiz and table answer keys are omitted, and fill answers are blanked. For an unsupported type the record retains its identity and position with `content: null`. Use an author export when a future importer needs to reconstruct grading. Both formats exclude enrollments, user attempts, saved submissions (including author practice), discussions, and messages.
 
-The asset resolver reads covers from Django storage, and media and static references from recognized rich-text fields. It supports root-relative URLs, absolute URLs on explicitly configured hosts, and inline base64 PNG, JPEG, GIF and WebP images. Missing and external resources produce warnings; a missing inline image in MHTML gets a text placeholder. Original references remain in the structured content. Ordinary external hyperlinks remain available for online use.
+The asset resolver reads covers from Django storage, and media and static references from recognized rich-text fields. It supports root-relative URLs, absolute URLs on explicitly configured hosts, and inline base64 PNG, JPEG, GIF and WebP images. It also reads a localized Stepik PNG when the URL names the exported block and appears in its selected learner or author content. Private PNGs use the same deduplication and asset-size budget as other files. Missing or invalid private PNGs get a labeled placeholder in MHTML and a null asset mapping in ZIP and folder exports. The structured content retains its original references. An offline reader should resolve them through `course.json` and treat null mappings as unavailable. Ordinary external hyperlinks remain available for online use.
 
 ## Verification
 

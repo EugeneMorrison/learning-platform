@@ -6,6 +6,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from slugify import slugify
 
+from api.course_export.assets import private_image_references
 from api.course_export.snapshot import extract_course
 from api.course_export.writers import write_folder, write_mhtml
 from api.models import Course
@@ -30,10 +31,10 @@ class Command(BaseCommand):
         reference = Path(settings.BASE_DIR) / 'Uchebus_Stepik_Приложение'
         if parent.is_relative_to(reference.resolve()):
             raise CommandError('Choose an output directory outside the reference materials.')
-        if private:
-            public_dirs = [settings.MEDIA_ROOT, settings.STATIC_ROOT, *settings.STATICFILES_DIRS]
-            if any(p and parent.is_relative_to(Path(p).resolve()) for p in public_dirs):
-                raise CommandError('Choose a private output directory outside media and static roots.')
+        public_dirs = [settings.MEDIA_ROOT, settings.STATIC_ROOT, *settings.STATICFILES_DIRS]
+        public_output = any(p and parent.is_relative_to(Path(p).resolve()) for p in public_dirs)
+        if private and public_output:
+            raise CommandError('Choose a private output directory outside media and static roots.')
         def warn(message):
             self.stderr.write(self.style.WARNING('Warning: ' + message))
 
@@ -45,6 +46,8 @@ class Command(BaseCommand):
             course = extract_course(options['course'], private, warn)
         except Course.DoesNotExist as exc:
             raise CommandError(f"Course not found: {options['course']}") from exc
+        if public_output and any(private_image_references(step) for lesson in course['lessons'] for step in lesson['steps']):
+            raise CommandError('Choose a private output directory for exports with private Stepik images.')
         stem = (slugify(course['slug'], max_length=48) or 'course') + '-' + course['id']
         name = stem + ('-author' if private else '')
         if not folder:

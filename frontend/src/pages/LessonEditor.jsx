@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useNavigate, useSearchParams, useBlocker } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, useBlocker, useLocation } from 'react-router-dom';
 import CodeMirror from '@uiw/react-codemirror';
 import { python } from '@codemirror/lang-python';
 import { pycharmDarcula } from '../components/pycharmDarcula';
@@ -21,6 +21,7 @@ import TableFields from '../components/TableFields';
 import MoveBlockControl from '../components/MoveBlockControl';
 import StepikImport from '../components/StepikImport';
 import StepikSkippedSteps from '../components/StepikSkippedSteps';
+import { isStepikImage, useStepikImages } from '../lib/stepikImages';
 
 const TYPE_LABELS = {
     TEXT: '📝 Теория',
@@ -276,6 +277,7 @@ function cleanContent(type, content) {
 function LessonEditor() {
     const { lessonId } = useParams();
     const navigate = useNavigate();
+    const imageWarnings = useLocation().state?.stepikImageWarnings;
     // ?block=<id> opens the full editor and scrolls to that block.
     const [searchParams, setSearchParams] = useSearchParams();
 
@@ -749,6 +751,9 @@ function LessonEditor() {
                 </div>
             </div>
             <hr style={{ margin: '20px 0' }} />
+            {imageWarnings?.length > 0 && <ul role="status" className="notice">
+                {imageWarnings.map(warning => <li key={warning}>{warning}</li>)}
+            </ul>}
             {lesson.stepik_skipped?.length > 0 && <details className="section">
                 <summary>Пропущенные шаги Stepik ({lesson.stepik_skipped.length})</summary>
                 <StepikSkippedSteps steps={lesson.stepik_skipped} />
@@ -992,6 +997,21 @@ function NumberFields({ content, setContent }) {
     </>;
 }
 
+function QuizOptionImages({ html }) {
+    const imageScope = useStepikImages();
+    const images = useMemo(() => {
+        if (!html.includes('/stepik-images/')) return [];
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        return Array.from(template.content.querySelectorAll('img[src]'))
+            .map(image => ({ src: image.getAttribute('src'), alt: image.getAttribute('alt') || '' }))
+            .filter(image => isStepikImage(image.src));
+    }, [html]);
+    return <span ref={imageScope} data-stepik-image-scope>
+        {images.map(({ src, alt }, index) => <img key={index} src={src} alt={alt} style={{ maxWidth: 80 }} />)}
+    </span>;
+}
+
 function QuizFields({ uid, content, setContent }) {
     return (
         <>
@@ -1038,6 +1058,7 @@ function QuizFields({ uid, content, setContent }) {
                             style={{ ...input, flex: 1, fontFamily: "'JetBrains Mono', Consolas, monospace" }}
                             placeholder={`Вариант ${i + 1}`}
                         />
+                        {opt.includes('/stepik-images/') && <QuizOptionImages html={opt} />}
                         <button
                             type="button"
                             onClick={() => setContent(c => {
@@ -1326,10 +1347,10 @@ function FillFields({ content, setContent }) {
                 </Field>)}
             {blanks.length > 0 && (
                 <Field label="Предпросмотр">
-                    {rich ? <div className="fill-template fill-template--rich text-content">
+                    {rich ? <RichFillPreview>
                         <RichFillTemplate template={content.template} renderBlank={i =>
                             <span style={previewBlank} title="Принимаемые ответы">{blanks[i]?.answers.join(' / ') || '⌀'}</span>} />
-                    </div> : <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 2.2, fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 14, color: 'var(--color-ink)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}>
+                    </RichFillPreview> : <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 2.2, fontFamily: "'JetBrains Mono', Consolas, monospace", fontSize: 14, color: 'var(--color-ink)', fontVariantLigatures: 'none', fontFeatureSettings: '"liga" 0, "calt" 0' }}>
                         {segments.map((seg, idx) => (
                             seg.type === 'text'
                                 ? <span key={idx}>{seg.value}</span>
@@ -1370,6 +1391,11 @@ function FillFields({ content, setContent }) {
 // per field, so typing elsewhere in the card doesn't re-render them, and
 // @uiw/react-codemirror (which reconfigures the whole editor whenever its
 // onChange prop changes) never reconfigures while the author types.
+function RichFillPreview({ children }) {
+    const imageScope = useStepikImages();
+    return <div className="fill-template fill-template--rich text-content" ref={imageScope} data-stepik-image-scope>{children}</div>;
+}
+
 const RichField = memo(function RichField({ field, value, setContent, placeholder, headingLevels }) {
     const onChange = useCallback(html => setContent(c => ({ ...c, [field]: html })), [field, setContent]);
     return <RichTextEditor value={value} onChange={onChange} placeholder={placeholder} headingLevels={headingLevels} />;

@@ -8,6 +8,7 @@ from django.utils import translation
 from django.utils.safestring import mark_safe
 
 from api.models import Review
+from api.stepik_media.references import PRIVATE_IMAGE_URL
 
 register = template.Library()
 
@@ -16,10 +17,14 @@ register = template.Library()
 def preview_html(value):
     """Render lesson rich text on a public page, including stored TeX formulas."""
     value = value or ''
-    if 'data-latex' in value:
+    if 'data-latex' in value or '/stepik-images/' in value:
         soup = BeautifulSoup(value, 'html.parser')
         for formula in soup.select('[data-latex]'):
             formula.string = formula['data-latex']
+        for image in soup.find_all('img', src=True):
+            if PRIVATE_IMAGE_URL.fullmatch(image['src']):
+                label = image.get('alt') or ''
+                image.replace_with(f'{label} (Изображение доступно в уроке после записи на курс.)'.strip())
         value = str(soup)
     return mark_safe(nh3.clean(value))
 

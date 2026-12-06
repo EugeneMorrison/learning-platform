@@ -3,6 +3,7 @@ import api from '../api';
 import { highlightPreBlocks } from '../lib/pythonHighlight';
 import { wrapImages, wrapTables } from '../lib/contentImages';
 import { renderMath } from '../lib/contentMath';
+import { watchStepikImages } from '../lib/stepikImages';
 import './EditHistory.css';
 
 const ACTIONS = { created: 'Добавлено', updated: 'Изменено', deleted: 'Удалено', reordered: 'Изменён порядок',
@@ -68,6 +69,7 @@ export function EditHistoryDialog({ courseId, lessonId, blockId, title, onClose,
     const [kind, setKind] = useState('');
     const [action, setAction] = useState('');
     const dialogRef = useRef(null);
+    useEffect(() => watchStepikImages(dialogRef.current), []);
     const requestRef = useRef(0);
     const mountedRef = useRef(true);
     const scope = { ...(lessonId ? { lesson: lessonId } : {}), ...(blockId ? { block: blockId } : {}),
@@ -161,7 +163,7 @@ export function EditHistoryDialog({ courseId, lessonId, blockId, title, onClose,
     return (
         <div className="edit-history-layer" onKeyDown={keyDown}>
             <div className="edit-history__backdrop" aria-hidden="true" onClick={() => { if (!restoring) onClose(); }} />
-            <section ref={dialogRef} tabIndex={-1} className="edit-history" role="dialog" aria-modal="true" aria-labelledby="edit-history-title">
+            <section ref={dialogRef} data-stepik-image-scope tabIndex={-1} className="edit-history" role="dialog" aria-modal="true" aria-labelledby="edit-history-title">
                 <div className="edit-history__head">
                     <div><h2 id="edit-history-title">История изменений</h2><p>{title}</p></div>
                     <button className="btn btn-secondary btn-sm" onClick={onClose} disabled={restoring} aria-label="Закрыть историю">✕</button>

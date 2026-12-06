@@ -179,12 +179,13 @@ class StepikLessonLinkView(StepikImportLinkView):
 
     def confirm_preview(self, request, target, key):
         # A lost success response can be retried with the same receipt. Keep
-        # just the lesson ID after commit. consume() fences concurrent creates.
+        # the lesson ID and its localization warnings after commit.
         completed = key + ':created'
-        lesson_id = cache.get(completed)
-        if lesson_id:
+        receipt = cache.get(completed)
+        if receipt:
+            lesson_id, warnings = receipt if isinstance(receipt, tuple) else (receipt, [])
             lesson = get_object_or_404(target.lessons, pk=lesson_id)
-            return Response({'lesson': LessonSerializer(lesson).data})
+            return Response({'lesson': LessonSerializer(lesson).data, **({'warnings': warnings} if warnings else {})})
         def verify_skips(payload):
             expected = [row['position'] for row in payload[2]]
             positions = request.data.get('skip_positions', [])
@@ -199,7 +200,7 @@ class StepikLessonLinkView(StepikImportLinkView):
             # import_lesson has rolled back. The reviewed selection can be retried.
             self.preview_cache.set(key, payload, TTL)
             raise
-        cache.set(completed, response.data['lesson']['id'], TTL)
+        cache.set(completed, (response.data['lesson']['id'], response.data.get('warnings', [])), TTL)
         return response
 
     def preview(self, address, token):

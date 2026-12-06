@@ -602,6 +602,114 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
         card.wait_for()
         return content
 
+    def test_private_image_lifecycle_with_external_host_unavailable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from zipfile import ZipFile
+        import tempfile
+
+        from PIL import Image
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        from .course_export.build import build
+        from .test_stepik_downloader import normalize_fixture_png
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source, png = root / 'source.jpg', root / 'image.png'
+            Image.new('RGB', (8, 8), 'blue').save(source)
+            result = {**normalize_fixture_png(source, png), 'path': str(png), 'downloaded_bytes': source.stat().st_size}
+
+            @contextmanager
+            def download(url, **kwargs):
+                self.assertEqual(url, 'https://ucarecdn.stepik.net/synthetic')
+                yield result
+
+            with self.settings(STEPIK_IMAGE_ROOT=root / 'private'), self.author_editor() as page, \
+                    mock.patch('api.stepik_media.localization.download_image', side_effect=download) as downloads, \
+                    mock.patch('api.quiz_sampling.ticket_indices', return_value=[0, 1]):
+                page.route('https://**/*', lambda route: route.abort())
+                data = theory_fixture()
+                image = '<img src="https://ucarecdn.stepik.net/synthetic" alt="Private fixture">'
+                data['block']['text'] += image
+                block_id, card = self.import_in_editor(page, data, 'TEXT')
+                private_src = f'/api/blocks/{block_id}/stepik-images/{result["sha256"]}.png'
+                selector = f'#edit-block-{block_id} .tiptap img[alt="Private fixture"]'
+                rendered = '(selector) => { const image = document.querySelector(selector); return image?.src.startsWith("blob:") && image.naturalWidth === 8; }'
+                page.wait_for_function(rendered, arg=selector)
+                card.locator('.tiptap h2').click()
+                page.keyboard.press('End')
+                page.keyboard.insert_text(' edited')
+                saved = self.save_and_reload(page, card, block_id)
+                self.assertIn(private_src, saved['html'])
+                self.assertNotIn('blob:', saved['html'])
+                page.wait_for_function(rendered, arg=selector)
+
+                quiz = choice_fixture(multiple=True)
+                quiz['block']['source']['sample_size'] = 2
+                quiz['block']['source']['options'][0]['text'] = image
+                quiz_id, _ = self.import_in_editor(page, quiz, 'QUIZ')
+                page.wait_for_function(rendered, arg=f'#edit-block-{quiz_id} img[alt="Private fixture"]')
+                origin_down = AssertionError('The localized asset must not need another download')
+                downloads.side_effect = origin_down
+                headers = {'Authorization': 'Bearer ' + page.evaluate("localStorage.getItem('access_token')")}
+                block_api = f'{self.live_server_url}/api/blocks/{block_id}/'
+                duplicate = page.request.post(block_api + 'duplicate/', headers=headers)
+                self.assertEqual(duplicate.status, 201, duplicate.text())
+                duplicate_id = duplicate.json()['id']
+                duplicate_src = private_src.replace(block_id, duplicate_id)
+                self.assertIn(duplicate_src, duplicate.json()['content']['html'])
+                self.assertEqual(page.request.delete(block_api, headers=headers).status, 204)
+                self.assertEqual(page.request.get(self.live_server_url + private_src, headers=headers).status, 404)
+                self.assertEqual(len(list((root / 'private').rglob('*.png'))), 1)
+
+                def enroll_student():
+                    student = User.objects.create_user(username='private-image-learner')
+                    Enrollment.objects.create(student=student, course=Course.objects.get())
+                    return RefreshToken.for_user(student)
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    token = pool.submit(enroll_student).result()
+                pupil = page.context.browser.new_page(storage_state={'cookies': [], 'origins': [{
+                    'origin': self.live_server_url, 'localStorage': [
+                        {'name': 'access_token', 'value': str(token.access_token)},
+                        {'name': 'refresh_token', 'value': str(token)}]}]})
+                pupil.route('https://**/*', lambda route: route.abort())
+                with pupil.expect_response(lambda r: f'/blocks/{quiz_id}/stepik-images/' in r.url
+                                           and r.status == 200) as loaded:
+                    pupil.goto(page.url.removesuffix('edit/'))
+                    pupil.wait_for_function(rendered, arg=f'#block-{quiz_id} .quiz-options img')
+                self.assertTrue(loaded.value.request.header_value('x-quiz-sample'))
+                task = pupil.locator(f'#block-{quiz_id}')
+                for option in task.locator('.quiz-option').all():
+                    option.click()
+                with pupil.expect_response(lambda r: r.url.endswith('/progress/submit/')) as graded:
+                    task.get_by_role('button', name='Проверить ответ', exact=True).click()
+                self.assertTrue(graded.value.json()['is_correct'])
+                pupil.reload()
+                task.locator('.verdict--success').wait_for()
+                pupil.wait_for_function(rendered, arg=f'#block-{quiz_id} .quiz-options img')
+                pupil.wait_for_function(rendered, arg=f'#block-{duplicate_id} img[alt="Private fixture"]')
+                pupil.close()
+
+                def export_artifacts():
+                    course = Course.objects.get()
+                    for fmt in ('mhtml', 'zip'):
+                        with (root / f'course.{fmt}').open('wb') as stream:
+                            build(course.pk, course.author_id, fmt, False, stream)
+
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(export_artifacts).result()
+                with ZipFile(root / 'course.zip') as archive:
+                    assets = json.loads(archive.read('course.json'))['assets']
+                    self.assertEqual(archive.read(assets[duplicate_src]), png.read_bytes())
+                    self.assertNotIn(private_src, assets)
+                offline = page.context.browser.new_page(offline=True)
+                offline.goto((root / 'course.mhtml').as_uri())
+                archived_image = offline.frame_locator('iframe').get_by_alt_text('Private fixture').first
+                self.assertEqual(archived_image.evaluate('img => img.naturalWidth'), 8)
+                offline.close()
+                self.assertEqual(downloads.call_count, 2)
+
     def test_formatted_fill_author_and_learner(self):
         from concurrent.futures import ThreadPoolExecutor
         from rest_framework_simplejwt.tokens import RefreshToken
