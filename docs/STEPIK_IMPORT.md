@@ -449,3 +449,183 @@ hooks added one content type and four permissions. Inventory results were
 unchanged. The original database SHA-256 remained
 `160270247b907bb8db82f817a4e795e0f140afbcabbaec34ca8242087ef2949e`.
 No migration was applied to the active development database or production.
+
+## Stage C: isolated private image downloader
+
+Stage A/B was checkpointed locally as
+`d94e741665a2239eebe3986da393b97152d3b2bb`
+(`feat(stepik): add image inventory and persistent import provenance`). The final
+checkpoint verification covered `api`, `backend`, and `runner.tests`: 731 passed,
+17 skipped, zero failures/errors (496.718 seconds), including the ten opt-in
+Chrome Stepik tests. The converter replay accepted 771 of 838 sources with socket
+creation and DNS disabled. Migration dry-run and whitespace checks passed.
+
+Stage C is an independent library; import views, conversion, provenance, HTML,
+database schema, and permanent storage do not call it. No migration is needed.
+
+```python
+from api.stepik_media.downloader import download_image
+
+with download_image("https://ucarecdn.stepik.net/example") as result:
+    if "error" in result:
+        category = result["error"]  # safe category; no source URL or exception text
+    else:
+        private_path = result["path"]
+        # Read/consume here. This path and its directory are deleted on exit.
+```
+
+Success also returns `format` (PNG), `source_format`, `width`, `height`, `bytes`,
+and the normalized file's `sha256`. Worker results include `processing_seconds`,
+`memory_limit_enforced`, and Linux `peak_rss_bytes` (null on Windows). Failures
+before worker startup need not contain diagnostics. The context owns the output;
+the caller must close any open file handles before leaving it. Caller exceptions,
+worker failures, and timeouts clean up temporary files. The source is removed
+before yielding. There is no permanent-storage operation or URL rewriting.
+
+Implementation files:
+
+- `api/stepik_media/downloader.py`: admission, private temporary directory,
+  subprocess supervision, total deadline, ownership and cleanup.
+- `api/stepik_media/image_worker.py`: minimal isolated interpreter entry point,
+  Linux resource limits, categorized results without remote error text.
+- `api/stepik_media/image_validation.py`: URL policy, pinned TLS connection,
+  bounded streaming, byte-based image validation and normalization.
+- `api/test_stepik_downloader.py`: synthetic transport, validation, and real
+  subprocess tests. `SimpleTestCase` prohibits database queries.
+
+### Security and limits
+
+Only ASCII HTTPS URLs on exact hostname `ucarecdn.stepik.net` are admitted;
+protocol-relative references become HTTPS. Port 443 is allowed. Other hosts,
+ports, credentials, fragments, control characters, backslashes, and relative
+paths are rejected. Percent-encoded paths/queries are passed through without
+logging. No cookies, OAuth tokens, Authorization headers or proxy configuration
+are used. Redirects and HTTP content encoding are rejected.
+
+DNS is resolved once inside the supervised worker. Every returned address must
+be public IPv4 or conservative native global IPv6; private/special/tunnel
+addresses and mixed public/private answers fail closed. The first approved
+numeric address is used directly, with no second DNS resolution, fallback, or
+retry. The connected peer must match it. TLS uses the default validating SSL
+context with the original Stepik hostname for certificate verification and SNI.
+The worker environment omits application secrets, proxy variables and TLS
+overrides. Isolated startup also excludes user site configuration and `.pth`
+startup hooks; only trusted application dependencies and worker code are added.
+
+| Limit | Enforcement |
+|---|---|
+| Download | 5 MiB, streamed in chunks of at most 64 KiB |
+| Normalized output | 5 MiB, checked before each write |
+| Decoded dimensions | At most 8,000,000 pixels; each axis at most 8192 |
+| Total processing | Parent's 15-second deadline includes startup, DNS, TLS, download and validation; kill and reap on timeout |
+| Linux worker address space | `RLIMIT_AS` 256 MiB; allocation failures reject the image |
+| Additional Linux limits | 5 MiB `RLIMIT_FSIZE`, 15 seconds `RLIMIT_CPU`, no core dumps, 15-second alarm |
+| Temporary disk | At most 10 MiB of image data per worker; source and normalized output can coexist |
+
+Private per-job directories use OS temporary storage outside the repository and
+configured public media/static roots. POSIX directories are owner-only; Linux
+files use umask 077. Windows uses the user's temporary-directory ACLs. A
+nonblocking lock admits one context per application process (`busy` otherwise).
+Future callers must also avoid concurrent imports across application processes;
+this stage adds no global scheduler or cross-process admission service.
+
+Only static PNG, JPEG and WebP bytes are accepted. Pillow performs format
+verification and a full decode with truncated-image loading disabled and
+decompression-bomb warnings treated as errors. Additional PNG termination and
+WebP container checks reject cases tolerated by the decoder. Animated content,
+SVG, unsupported formats, invalid images, excessive dimensions and invalid color
+profiles are rejected. Format checks do not trust extensions or HTTP MIME types.
+
+EXIF orientation is applied to the pixels (quarter-turns exchange width/height).
+Transparency is retained; output is lossless PNG without resizing or additional
+lossy encoding. ICC-tagged images are converted to sRGB before profile removal;
+essential PNG gamma/chromaticity/sRGB hints are retained. Author, text, EXIF and
+other unnecessary metadata are omitted. Unsupported multichannel 16-bit PNG is
+rejected instead of silently reducing precision; ordinary 16-bit grayscale is
+preserved, except combinations requiring unsupported color/transparency
+conversion. Some exotic ICC/mode combinations also fail closed.
+
+Typical error categories are `unsafe_url`, `unsafe_dns`, `unsafe_peer`, `dns`,
+`tls`, `network`, `redirect`, `http_status`, `invalid_response`,
+`content_encoding`, `truncated_download`, `download_size`, `invalid_image`,
+`animated`, `dimensions`, `unsupported_color_depth`, `color_profile`,
+`output_size`, `resource_limit`, `deadline`, `worker_failure`, `temporary_storage`,
+`unsafe_temporary_directory`, and `busy`. A worker terminated by the OS can only
+be reported generically as `worker_failure`. Callers must handle categories as
+failures, without depending on diagnostic fields being present.
+
+### Verification and remaining boundaries
+
+Run `api.test_stepik_downloader` plus the existing media, provenance, import,
+link, lesson and number-task suites with a disposable test database. Tests use
+synthetic images and mocked transport; no private Stepik asset is downloaded.
+They cover public address validation, mixed DNS answers, numeric-address pinning,
+default TLS verification/SNI, bad certificates, peer mismatch, redirects,
+stream limits, fidelity, metadata, decoder limits, cleanup, and deadline-driven
+termination during DNS, transfer and processing. The real worker PID must match
+the supervised PID, including on Windows (where the venv launcher is bypassed).
+
+Final local verification on 6 December 2026:
+
+- Focused downloader suite: 25 passed, one Linux-only test skipped, zero
+  failures/errors (30.792 seconds).
+- Final downloader + media/provenance/import/link/lesson/number regressions:
+  101 passed, eleven skipped, zero failures/errors (55.555 seconds). Skips are
+  the Linux-only test and ten opt-in browser tests.
+- `makemigrations --check --dry-run` against a disposable database directory:
+  no changes detected. Whitespace checks cover tracked and new files.
+- The active development database SHA-256 remains
+  `160270247b907bb8db82f817a4e795e0f140afbcabbaec34ca8242087ef2949e`.
+
+An earlier combined run was not green: it had one worker startup failure while
+the interpreter launch arguments were being changed and one Chrome navigation
+timeout. The final focused/regression runs above verify the completed worker
+change. Nine of the ten Chrome tests passed in that earlier run; the timeout was
+in `test_dropdown_and_sampled_quiz_author_and_student` at the initial editor
+navigation (`Page.goto`, 30 seconds).
+The isolated retry of that Chrome test passed in 55.705 seconds with no test or
+application changes. Thus all ten Chrome scenarios have passing results, though
+the combined run itself remains recorded as failed rather than being described
+as a clean browser-suite run.
+
+Linux resource-limit assertions and an actual over-limit allocation test are
+included but require Linux. This Windows workstation has neither installed WSL
+nor a Docker CLI, so Linux enforcement remains unverified. Windows does not
+enforce the 256 MiB memory ceiling. OS scheduling and process reaping can delay
+the context's return beyond the processing deadline; this is not a hard real-time
+API. Abrupt termination of the parent/host may leave private temporary files;
+automatic orphan scanning is deliberately outside this stage.
+
+Lossless PNG conversion can expand photographic JPEG/WebP beyond 5 MiB even
+when the source fits the input limit; these images fail with `output_size`.
+SHA-256 describes normalized bytes, not perceptual identity. No deduplication
+store, live-CDN compatibility assertion or automatic retry is introduced.
+
+Synthetic measurements on this Windows workstation (three runs per case,
+6 December 2026) used real supervised interpreters with fetch replaced by a
+local fixture copy. Peak working set was sampled through Windows
+`GetProcessMemoryInfo`; this is physical working set, not Linux virtual-address
+space. Source fixtures were generated outside the measured worker. The browser
+regression suite was running concurrently, so timings include workstation load
+and are not production estimates.
+
+| Synthetic input | Maximum sampled worker MiB | Successful context-entry wall seconds | Result |
+|---|---:|---:|---|
+| Solid RGB PNG, 1600x1200 | 38.29 | 1.610–9.015 | 8,490-byte PNG |
+| Seeded noise JPEG, 800x600 | 27.46 | 2.641–6.688 | 289,913-byte source to 1,440,484-byte PNG |
+| Transparent WebP, 1600x1200 | 55.10 | 2.188–5.406 | 10,407-byte PNG |
+| Solid RGB PNG, 4000x2000 (8M pixels) | 84.96 | 1.906–2.359 | 28,209-byte PNG |
+| Seeded noise JPEG, 4000x2000 | 84.93 | — | One `output_size`; two `deadline` failures |
+
+For the last row, the source was 4,808,780 bytes. The size rejection returned in
+6.344 seconds; timeout calls returned in 16.594 and 21.015 seconds including
+supervision/cleanup under load. All temporary directories were removed. These
+measurements reinforce the need to validate Linux memory and timeout behavior
+before integration. Ordinary 15-second supervision is not a guarantee that a
+heavily loaded host will return control to its caller at exactly 15 seconds.
+
+Before import integration, verify the limits in an isolated Linux environment
+matching production and approve permanent storage/access control. Existing
+`/media/` is publicly retrievable; this downloader must not be wired to it as an
+implicit policy decision. Subsequent integration should retain partial-import
+behavior and use the persisted provenance without overwriting author edits.
