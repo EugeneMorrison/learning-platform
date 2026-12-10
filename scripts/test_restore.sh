@@ -59,6 +59,7 @@ docker() {
                 if [[ "$arg" == *:/out ]]; then
                     out="${arg%:/out}"
                     touch "$out/db.sqlite3" "$out/media.tar.gz"
+                    tar -czf "$out/stepik-images.tar.gz" -T /dev/null
                 fi
             done
             if [[ -n "${fail_at:-}" && "$cmd" == *"$fail_at"* ]]; then return 1; fi ;;

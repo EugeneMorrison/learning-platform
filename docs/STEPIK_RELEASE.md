@@ -1,5 +1,7 @@
 # Stepik phase one · production release
 
+For the current Stage E candidate, use the [Stage E deployment checklist](#stage-e-deployment-checklist). The earlier sections record the initial phase-one release and its baseline.
+
 The operator confirmed the deployed Git revision as `43607b8aac577b5457870b9956b571be559de07c`. This is also the starting point of the release checkout. The delta includes the author and learner editors, shared converter, OAuth and lesson import, grading, progress, history, privacy and exports. The only new migration is `api.0030_number_block`. The Compose service definitions, Dockerfiles, package locks, Python requirements and runner implementation match the deployed revision.
 
 ## Readiness decision
@@ -187,39 +189,72 @@ The web process independently admits two active lesson fetches, including work f
 
 The runner has a 1 GiB container limit, four slots, and 256 MiB/5 s per code run. Import previews consume web memory and no runner slot. On a 3 GB machine the remaining RAM also serves Linux, web, SQLite, nginx and Docker. Monitor the host through a representative live import and grading run before broad author access. Build elsewhere if the frontend build competes with live traffic for memory.
 
-## Stage E production release gates
+## Stage E Linux verification
 
-The local Stage E checkpoint does not clear these gates. Rehearse on isolated
-Linux Docker infrastructure with synthetic sources and disposable volumes.
+Approved isolated rehearsal on 10 December 2026 used Ubuntu 24.04 on WSL2,
+Docker, synthetic sources, disposable volumes and loopback HTTPS. The web image
+was built from `a6879f779b2e7a6a7539e0016ec56f5818222291`. The verified follow-up
+corrects the empty private-image archive in daily backup and restore safety
+snapshots, and installs the processing-stall test hook before the worker binds
+the validator. The transferred patch matched the rehearsed Git diff byte for
+byte (SHA-256 `6a587ddf331ebe8f230551202ea5d4be81c54c881c2c838492f4791132c298c3`).
+It adds no migrations.
 
-1. **Worker memory and cleanup.** Inspect an image worker's effective 256 MiB
-   address-space limit and run the Linux-only over-limit allocation test.
-   Measure worker termination and reaping during stalled DNS, stalled transfer
-   and image processing, including under representative container load. Verify
-   a bounded response, release of the localization slot, and cleanup of
-   per-job files after supervised failures. Check separately for temporary files
-   left by abrupt parent or host termination. [Downloader limits](STEPIK_IMPORT.md#security-and-limits)
-2. **Linux admission.** Use two web processes sharing the private volume. Verify
-   that one confirmed import localizes images while the other preserves its
-   external URLs and reports the busy warning. Verify the slot can be acquired
-   after completion or timeout. Terminate the web parent during a synthetic
-   download and confirm the inherited Linux lock remains held through worker exit.
-3. **Backup and restore.** Run the real Docker backup, check and restore against
-   disposable volumes with a localized course. Verify checksums, restored PNG
-   bytes, private permissions, authenticated rendering and offline export. Also
-   restore a legacy backup without the private archive and verify that it
-   restores an empty private store. Verify that a current-format backup with a
-   missing or damaged image archive fails validation. [Backup and restore procedure](BACKUP.md)
-4. **Request deadlines.** Exercise near-budget and stalled confirmations for
-   both single-step routes and whole lessons through the deployed HTTP stack.
-   The localization budget is 60 seconds, and each image worker gets at most
-   15 seconds or the remaining budget. Disk writes, worker reaping and the final
-   save add latency. The checked-in nginx upstream read timeouts are 240 seconds
-   for whole lessons and 3600 seconds on the generic location used by single
-   steps. Check actual ingress, browser and any additional proxy timeouts.
-   Verify warnings arrive before a proxy times out and that retrying a lost
-   whole-lesson confirmation recovers the receipt without a second lesson.
-5. **Product policy.** Obtain explicit acceptance of text placeholders in public
-   previews, current-reference and current-access restrictions in history and
-   messages, and the rejection of cross-course moves of blocks or lessons with
-   private images. [Stage E behavior](STEPIK_IMPORT.md#stage-e32-offline-course-exports)
+| Check | Result |
+|---|---|
+| Worker limits and cleanup | The Linux 256 MiB address-space limit and over-limit allocation test passed. The initial focused suite had 87 passes, one fixture failure and one opt-in MHTML browser skip. The corrected test passed in 1.537 s and verified termination, reaping and temporary-file cleanup for stalled DNS, transfer and processing. The earlier Windows rehearsal verified offline MHTML in Chrome and Edge. |
+| Admission | A confirmation during cross-process contention returned HTTP 201 in 0.063 s, kept its external URL and started no worker. Admission recovered in 0.280 s. After parent SIGKILL, the worker held the inherited lock until exit. |
+| Backups | All six Alpine recipe cases passed for empty, staging-only and published stores. Actual restores passed for those three states and for a legacy backup. The published PNG's digest and permissions were verified. Staging files were excluded. Missing archives, checksum damage and malformed archives with recomputed checksums were rejected. |
+| HTTPS localization and exports | Synthetic file confirmation took 0.264 s. Authenticated access succeeded for the author and enrolled learner. Anonymous and unauthorized reads returned 401 and 404 respectively. Both STEP ZIP and MHTML contained the correct PNG before and after restore. |
+| HTTPS deadlines | Stalled file and link confirmations returned HTTP 201 in 15.096 s and 15.125 s. A near-budget whole-lesson confirmation returned HTTP 201 in 60.106 s. Workers were reaped and replay returned the same lesson in 0.032 s. |
+
+The focused test container reported a cgroup peak of 160.1 MiB. The web and
+nginx cgroup peaks reported at the end of the runtime rehearsal were 145.3 MiB
+and 7.5 MiB. The lowest sampled WSL memory availability was 2,195.7 MiB. Swap
+use stayed at zero. Free disk space was 63 GiB on Windows and 953 GiB in WSL.
+These are synthetic rehearsal measurements. The abrupt-parent test verified
+worker exit and lock recovery. Per-job files after abrupt parent or host loss
+remain an operational check. [Downloader limits](STEPIK_IMPORT.md#security-and-limits)
+
+After transfer, Windows passed six worker-supervision tests and skipped the
+Linux-only limit test. The processing-stall case reached the fixture's
+0.5-second deadline before writing its processing marker on both attempts.
+The transferred fixture is unchanged from the successful Linux run.
+
+## Stage E deployment checklist
+
+1. **Accept the remaining policies.** Obtain explicit approval for public-preview
+   placeholders, current-reference and current-access restrictions in history
+   and messages, and the restriction on cross-course moves of blocks or lessons
+   with private images. Record the approved candidate SHA and the actual running
+   SHA, image IDs, Compose project, mounts and secure configuration for rollback.
+   Keep the existing single web process and replica for process-local Stepik
+   authorization and confirmation state. [Stage E behavior](STEPIK_IMPORT.md#stage-e32-offline-course-exports)
+2. **Verify actual ingress and capacity.** Check the browser, public ingress,
+   nginx and any additional proxy against near-budget confirmations. The checked-in
+   nginx upstream read timeouts are 240 s for whole lessons and 3600 s on the
+   generic single-step route. The localization budget is 60 s and workers get at
+   most 15 s each or the remaining budget. Allow time for reaping, disk writes
+   and the final save. Confirm outbound DNS and HTTPS to `ucarecdn.stepik.net`.
+   Verify headroom with the runner active and check the rollback image's
+   restore-aware entrypoint before cutover.
+3. **Back up and cut over together.** Restrict ingress, drain requests and freeze
+   writes. Keep the existing web service running to take a backup with the corrected
+   `scripts/backup.sh`. Verify it with the matching `scripts/restore.sh --check`
+   and retain the exact backup name and a verified off-host copy. Deploy the two
+   scripts from the same commit, including the scheduled backup entry point.
+   Preserve the DB and media volumes, check the migration plan, and run migrations
+   and nginx configuration validation under the controlled cutover. [Backup and restore procedure](BACKUP.md)
+4. **Smoke test before reopening writes.** Confirm health and existing course
+   progress. With an authorized author, verify OAuth and a confirmed import,
+   authenticated PNG rendering and denial to an unauthorized account. Verify a
+   busy or stalled import returns its warning within the actual ingress timeout.
+   Replay a whole-lesson receipt after an interrupted response and check that
+   exactly one lesson exists. Open both exports offline and inspect resource use
+   and worker cleanup before widening access.
+5. **Roll back under the write freeze if a check fails.** Keep ingress closed,
+   preserve the failed state and account for any writes since the backup. Restore
+   the saved configuration and rollback image tags, then use the corrected
+   restore script with the verified pre-cutover backup and compatible old web
+   image. Verify health, existing course progress and private data access before
+   reopening ingress. Retain the restore safety snapshot and the original backup.

@@ -148,7 +148,10 @@ docker run --rm --network none -v "$DB_VOLUME:/db:ro" -v "$WORK_DIR:/out" \
         if [ -d /db/stepik-images/courses ]; then
             tar -czf /out/stepik-images.tar.gz -C /db/stepik-images courses
         else
-            tar -czf /out/stepik-images.tar.gz -T /dev/null
+            # BusyBox tar refuses to create an archive with no entries.
+            # A valid empty tar stream is two 512-byte zero blocks.
+            set -o pipefail
+            head -c 1024 /dev/zero | gzip -c > /out/stepik-images.tar.gz
         fi'
 tar -tzf "$WORK_DIR/stepik-images.tar.gz" >/dev/null
 

@@ -220,11 +220,15 @@ docker run --rm --network none \
         if [ -d /db/stepik-images/courses ]; then
             tar -czf /out/stepik-images.tar.gz -C /db/stepik-images courses
         else
-            tar -czf /out/stepik-images.tar.gz -T /dev/null
+            # BusyBox tar refuses to create an archive with no entries.
+            # A valid empty tar stream is two 512-byte zero blocks.
+            set -o pipefail
+            head -c 1024 /dev/zero | gzip -c > /out/stepik-images.tar.gz
         fi'
 docker run --rm --network none \
     -v "$MEDIA_VOLUME:/media:ro" -v "$SAFETY_DIR.partial:/out" \
     "$HELPER_IMAGE" tar -czf /out/media.tar.gz -C /media .
+tar -tzf "$SAFETY_DIR.partial/stepik-images.tar.gz" >/dev/null
 {
     echo "backup:      $SAFETY_NAME"
     echo "created:     $(date -u '+%Y-%m-%d %H:%M:%S UTC')"

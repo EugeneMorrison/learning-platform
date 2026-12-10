@@ -282,14 +282,14 @@ class SupervisorTests(PrivateFiles):
         self.original_popen = subprocess.Popen
         self.children = []
 
-    def worker(self, fetch_body):
+    def worker(self, fetch_body, *, before_main=""):
         """Inject a synthetic fetch into a REAL subprocess; production has no test mode."""
         module_dir = str(Path(v.__file__).parent)
         script = (f'import sys\nsys.path.insert(0, sys.argv[2])\nsys.path.insert(0, {module_dir!r})\n'
                   'import image_worker, image_validation\noriginal_fetch = image_validation.fetch\n'
                   'def synthetic_fetch(url, destination):\n' +
                   ''.join('    ' + line + '\n' for line in fetch_body.splitlines()) +
-                  'image_validation.fetch = synthetic_fetch\nimage_worker.main()\n')
+                  'image_validation.fetch = synthetic_fetch\n' + before_main + 'image_worker.main()\n')
 
         def launch(args, **kwargs):
             self.assertNotIn('private=value', ' '.join(args))
@@ -347,17 +347,34 @@ class SupervisorTests(PrivateFiles):
             self.assertEqual(list(self.root.iterdir()), [])
 
     def test_deadline_kills_dns_download_and_processing_workers(self):
-        bodies = ["import time\nimage_validation.socket.getaddrinfo = lambda *args, **kwargs: time.sleep(10)\noriginal_fetch(url, destination)",
-                  "destination.write_bytes(b'partial')\nimport time\ntime.sleep(10)",
-                  "destination.write_bytes(" + repr(fixture()) + ")\n"
-                  "image_validation.validate = lambda *args: __import__('time').sleep(10)"]
-        for body in bodies:
-            with self.worker(body), patch.object(d, 'DEADLINE_SECONDS', 0.5):
-                with d.download_image(URL) as result:
-                    self.assertEqual(result, {'error': 'deadline'})
-                    self.assertIsNotNone(self.children[-1].poll())
-                    self.assertFalse(any(p.is_file() for p in self.root.rglob('*')))
-                self.assertEqual(list(self.root.iterdir()), [])
+        marker_dir = tempfile.TemporaryDirectory(dir=self.root.parent)
+        self.addCleanup(marker_dir.cleanup)
+        processing_started = Path(marker_dir.name) / 'processing-started'
+        # main() binds validate before calling synthetic_fetch. Install the
+        # processing hook first and prove the worker actually reached it.
+        stall_processing = (
+            'def stall_processing(*args):\n'
+            '    from pathlib import Path\n'
+            f'    Path({str(processing_started)!r}).touch()\n'
+            '    __import__("time").sleep(10)\n'
+            'image_validation.validate = stall_processing\n'
+        )
+        cases = [
+            ('dns', "import time\nimage_validation.socket.getaddrinfo = lambda *args, **kwargs: time.sleep(10)\n"
+                    "original_fetch(url, destination)", ''),
+            ('download', "destination.write_bytes(b'partial')\nimport time\ntime.sleep(10)", ''),
+            ('processing', f"destination.write_bytes({fixture()!r})", stall_processing),
+        ]
+        for phase, body, setup in cases:
+            with self.subTest(phase=phase):
+                with self.worker(body, before_main=setup), patch.object(d, 'DEADLINE_SECONDS', 0.5):
+                    with d.download_image(URL) as result:
+                        self.assertEqual(result, {'error': 'deadline'})
+                        self.assertIsNotNone(self.children[-1].poll())
+                        self.assertFalse(any(p.is_file() for p in self.root.rglob('*')))
+                    if phase == 'processing':
+                        self.assertTrue(processing_started.is_file())
+                    self.assertEqual(list(self.root.iterdir()), [])
 
     def test_rejects_public_temporary_root_before_launch(self):
         with override_settings(MEDIA_ROOT=self.root), patch.object(d.subprocess, 'Popen') as launch:
