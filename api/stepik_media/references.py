@@ -20,6 +20,8 @@ HTML_FIELDS = {
     'SORT': ('prompt',), 'MATCH': ('prompt',), 'TABLE': ('prompt',),
     'NUMBER': ('prompt',), 'FILL': ('prompt',),
 }
+MAX_HTML_FIELD_CHARS = 65536
+MAX_FINDINGS_PER_BLOCK = 1000
 ATTRIBUTE = re.compile(r'''\s+([^\s=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?''')
 PRIVATE_IMAGE_URL = re.compile(
     r'/api/blocks/(?P<block_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/'
@@ -104,8 +106,8 @@ class ImageParser(HTMLParser):
                 add('unsupported:stylesheet')
 
 
-def enumerate_images(kind, content, *, quiz_options_html=True, max_field_chars=65536, max_findings=1000,
-                     source_spans=False):
+def enumerate_images(kind, content, *, quiz_options_html=True, max_field_chars=MAX_HTML_FIELD_CHARS,
+                     max_findings=MAX_FINDINGS_PER_BLOCK, source_spans=False):
     """Return bounded findings and optionally the original src value offsets."""
     findings = []
     def emit(finding):
@@ -145,7 +147,7 @@ def replace_image_sources(kind, content, replacements):
             parts.extend((value[offset:start], src))
             offset = end
         value = ''.join([*parts, value[offset:]])
-        if len(value) <= 65536:
+        if len(value) <= MAX_HTML_FIELD_CHARS:
             updated[field] = value
         else:
             skipped = True

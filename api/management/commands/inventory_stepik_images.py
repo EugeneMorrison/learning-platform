@@ -1,17 +1,16 @@
 """Bounded, read-only inventory of current native block content."""
 from collections import Counter
 import json
-from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection, models
-from django.db.models.functions import Cast, Length
-
-from api.models import Block, StepikImportSource
+from api.models import Block
+from api.stepik_media.inventory import (
+    SCAN_LIMITS, add_scan_limits, bounded_image_rows, provenance_schema_available, sqlite_database_error,
+)
 from api.stepik_media.references import (
     EnumerationLimit, classify_reference, enumerate_images, origin, public_reference, reference_key,
 )
@@ -28,21 +27,14 @@ class Command(BaseCommand):
         parser.add_argument('--hostname', action='append', default=[], help='Exact hostname; repeatable; no DNS lookup')
         parser.add_argument('--local-origin', action='append', default=[], help='Explicit local origin, e.g. https://uchebus.ru')
         parser.add_argument('--format', choices=['text', 'json'], default='text')
-        parser.add_argument('--max-blocks', type=int, default=1000)
-        parser.add_argument('--max-findings', type=int, default=10000, help='References plus diagnostic findings')
-        parser.add_argument('--max-field-chars', type=int, default=65536)
-        parser.add_argument('--max-content-bytes', type=int, default=1024 * 1024, help='Per block')
-        parser.add_argument('--max-total-bytes', type=int, default=32 * 1024 * 1024)
-        parser.add_argument('--max-seconds', type=int, default=30)
+        add_scan_limits(parser)
 
     def handle(self, *args, **options):
-        database_name = str(connection.settings_dict['NAME'])
-        if (connection.vendor == 'sqlite' and database_name != ':memory:'
-                and not database_name.startswith('file:') and not Path(database_name).is_file()):
-            raise CommandError('Database file does not exist; inventory will not create it.')
+        if problem := sqlite_database_error():
+            raise CommandError(problem)
         if not options['all_current'] and not any(options[name] for name in ('course', 'lesson', 'block')):
             raise CommandError('Specify --course, --lesson, --block or --all-current. No implicit global scan.')
-        for name in ('max_blocks', 'max_findings', 'max_field_chars', 'max_content_bytes', 'max_total_bytes', 'max_seconds'):
+        for name in SCAN_LIMITS:
             if options[name] <= 0:
                 raise CommandError(f'--{name.replace("_", "-")} must be positive.')
         hosts, origins = set(), set()
@@ -66,20 +58,14 @@ class Command(BaseCommand):
         except ValueError:
             raise CommandError('Invalid hostname or local origin.') from None
 
-        schema_available = StepikImportSource._meta.db_table in connection.introspection.table_names()
-        blocks = Block.objects.order_by('pk')
+        schema_available = provenance_schema_available()
+        blocks = Block.objects.all()
         for name, field in (('course', 'lesson__course_id'), ('lesson', 'lesson_id'), ('block', 'pk')):
             if options[name]:
                 blocks = blocks.filter(**{field + '__in': options[name]})
-        fields = ['id', 'lesson_id', 'lesson__course_id', 'type', 'content_bytes', 'inventory_content']
-        if schema_available:
-            fields += ['stepik_import_source__method', 'stepik_import_source__identity_status']
-        # Do not transfer or decode oversized JSON. No database or media writes.
-        blocks = blocks.annotate(content_bytes=Length(Cast('content', models.BinaryField())))
-        blocks = blocks.annotate(inventory_content=models.Case(
-            models.When(content_bytes__lte=options['max_content_bytes'], then=models.F('content')),
-            default=None, output_field=models.JSONField(),
-        )).values(*fields)[:options['max_blocks'] + 1]
+        blocks = bounded_image_rows(blocks, max_blocks=options['max_blocks'],
+                                    max_content_bytes=options['max_content_bytes'],
+                                    include_provenance=schema_available)
 
         started = monotonic()
         references, diagnostics = [], []
