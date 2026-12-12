@@ -43,15 +43,19 @@ def provenance_schema_available():
     return StepikImportSource._meta.db_table in connection.introspection.table_names()
 
 
-def bounded_image_rows(blocks, *, max_blocks, max_content_bytes, include_provenance):
+def bounded_image_rows(blocks, *, max_blocks, max_content_bytes, include_provenance, raw_content=False):
     fields = ['id', 'lesson_id', 'lesson__course_id', 'type', 'order_index', 'updated_at',
               'content_bytes', 'inventory_content']
     if include_provenance:
         fields += ['stepik_import_source__method', 'stepik_import_source__identity_status']
+    content_blob = Cast('content', models.BinaryField())
+    # SQLite backfill compares the same bytes it read, without fetching a second copy.
+    content = content_blob if raw_content else models.F('content')
+    content_field = models.BinaryField() if raw_content else models.JSONField()
     # Skip transfer and decoding of oversized JSON. Include one lookahead row for pagination.
     return blocks.order_by('pk').annotate(
-        content_bytes=Length(Cast('content', models.BinaryField())),
+        content_bytes=Length(content_blob),
     ).annotate(inventory_content=models.Case(
-        models.When(content_bytes__lte=max_content_bytes, then=models.F('content')),
-        default=None, output_field=models.JSONField(),
+        models.When(content_bytes__lte=max_content_bytes, then=content),
+        default=None, output_field=content_field,
     )).values(*fields)[:max_blocks + 1]

@@ -33,7 +33,7 @@ Use these commands on unpublished courses. Use a planned author-edit window and 
 
 For a legacy block, `"provenance": "approved_legacy"` explicitly records its approval. Keep one entry per block and one entry per field and element. Omit unreviewed occurrences. Use the same Django secret and database for planning and execution because the content fingerprint is keyed and tied to the reviewed revision.
 
-Save the manifest as UTF-8 JSON. Each run accepts up to 4 MiB, 1,000 blocks, 10,000 occurrences in total, and 1,000 occurrences per block. The service also bounds content reads, elapsed work, distinct download URLs, and download bytes. Use small batches so blocked work is easy to review and retry.
+Save the manifest as UTF-8 JSON with or without a byte-order mark (BOM). Each run accepts up to 4 MiB including any BOM, 1,000 blocks, 10,000 occurrences in total, and 1,000 occurrences per block. The service also bounds content reads, elapsed work, distinct download URLs, and download bytes. Use small batches so blocked work is easy to review and retry.
 
 ## Validate and apply
 

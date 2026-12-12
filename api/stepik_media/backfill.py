@@ -5,11 +5,13 @@ resuming. The ordinary editor can still send stale full-content PATCHes after
 the conditional update. This interface accepts reviews from trusted callers.
 """
 from dataclasses import dataclass
+import json
 import re
 from uuid import UUID
 
 from django.db import OperationalError, connection
-from django.db.models import Exists, OuterRef
+from django.db.models import BinaryField, Exists, OuterRef
+from django.db.models.functions import Cast
 
 from api.models import Block, Course, Lesson, StepikImportSource
 
@@ -55,8 +57,20 @@ def _outcomes(review, status, reason):
 def _load_block(review, byte_limit):
     blocks = Block.objects.filter(pk=review.block_id, type=review.block_type, lesson_id=review.lesson_id,
                                   lesson__course_id=review.course_id, lesson__course__is_published=False)
-    rows = bounded_image_rows(blocks, max_blocks=1, max_content_bytes=byte_limit, include_provenance=True)
-    return next(iter(rows), None)
+    raw_content = connection.vendor == 'sqlite'
+    rows = bounded_image_rows(blocks, max_blocks=1, max_content_bytes=byte_limit,
+                              include_provenance=True, raw_content=raw_content)
+    row = next(iter(rows), None)
+    if row is not None and raw_content:
+        stored = row['inventory_content']
+        row['stored_content'] = stored
+        if stored is not None:
+            try:
+                row['inventory_content'] = json.loads(stored)
+            except json.JSONDecodeError:
+                # Unparseable content cannot pass the review check.
+                row['inventory_content'] = None
+    return row
 
 
 def _commit_content(review, row, content):
@@ -65,10 +79,15 @@ def _commit_content(review, row, content):
     lesson = Lesson.objects.filter(pk=OuterRef('lesson_id'), course_id=review.course_id, course__is_published=False)
     source = StepikImportSource.objects.filter(block_id=OuterRef('pk'))
     origin = Exists(source) if review.provenance == 'recorded_import' else ~Exists(source)
-    return Block.objects.filter(
+    blocks = Block.objects.filter(
         Exists(lesson), origin, pk=review.block_id, lesson_id=review.lesson_id, type=review.block_type,
-        updated_at=row['updated_at'], order_index=row['order_index'], content=row['inventory_content'],
-    ).update(content=content) == 1
+        updated_at=row['updated_at'], order_index=row['order_index'],
+    )
+    if 'stored_content' in row:
+        blocks = blocks.alias(stored_content=Cast('content', BinaryField())).filter(stored_content=row['stored_content'])
+    else:
+        blocks = blocks.filter(content=row['inventory_content'])
+    return blocks.update(content=content) == 1
 
 
 def _approved_findings(review, content):

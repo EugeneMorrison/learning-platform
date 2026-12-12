@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 from django.core.management import call_command
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from django.test import TransactionTestCase
 from django.urls import reverse
 from PIL import Image
@@ -80,6 +80,64 @@ class StepikBackfillTests(TransactionTestCase):
 
     def image_path(self, block):
         return reverse('stepik-image', kwargs={'block_id': block.pk, 'digest': self.result['sha256']})
+
+    def write_stored_json(self, block, serialized):
+        # A database-side write can preserve valid JSON formatting that the ORM would normalize.
+        Block.objects.filter(pk=block.pk).update(content=models.Value(serialized, output_field=models.TextField()))
+
+    def test_apply_accepts_noncanonical_json_and_resolves_private_images(self):
+        if connection.vendor != 'sqlite':
+            self.skipTest('Exercises SQLite JSON text storage')
+        client = APIClient()
+        client.force_authenticate(self.author)
+        content = {'metadata': {'z': 'é', 'a': True}, 'html': img(GOOD)}
+        serializations = (
+            json.dumps(content, indent=2),
+            '\r\n' + json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\t',
+        )
+        for number, serialized in enumerate(serializations, start=1):
+            with self.subTest(serialization=number):
+                block = self.block(number=number, content=content)
+                review = self.review(block)
+                self.write_stored_json(block, serialized)
+                self.assertEqual(self.review(block), review)
+
+                outcome, = self.run_reviews(review)
+                self.assertEqual((outcome.status, outcome.reason), ('applied', 'localized'))
+                block.refresh_from_db()
+                self.assertEqual(block.content, {**content, 'html': img(self.image_path(block))})
+                response = client.get(self.image_path(block))
+                self.assertEqual((response.status_code, response.content), (200, self.png))
+
+    def test_stale_review_rejects_changed_noncanonical_json_before_download(self):
+        if connection.vendor != 'sqlite':
+            self.skipTest('Exercises SQLite JSON text storage')
+        block = self.block()
+        review = self.review(block)
+        edited = {'html': img(GOOD) + '<p>Author edit</p>'}
+        self.write_stored_json(block, json.dumps(edited, indent=2))
+
+        outcome, = self.run_reviews(review)
+        self.assertEqual((outcome.status, outcome.reason), ('conflicted', 'stale-content-review'))
+        self.assertEqual(Block.objects.get(pk=block.pk).content, edited)
+        self.downloads.assert_not_called()
+
+    def test_conditional_write_rejects_reserialization_after_guarded_read(self):
+        if connection.vendor != 'sqlite':
+            self.skipTest('Exercises SQLite JSON text storage')
+        block = self.block(content={'html': img(GOOD), 'metadata': {'z': True, 'a': 1}})
+        review = self.review(block)
+
+        @contextmanager
+        def racing_download(url, **options):
+            with self.download(url, **options) as result:
+                self.write_stored_json(block, json.dumps(block.content, indent=2, sort_keys=True))
+                yield result
+
+        self.downloads.side_effect = racing_download
+        outcome, = self.run_reviews(review)
+        self.assertEqual((outcome.status, outcome.reason), ('conflicted', 'block-changed'))
+        self.assertEqual(Block.objects.get(pk=block.pk).content, block.content)
 
     def test_only_approved_occurrence_changes_and_exact_sources_are_preserved(self):
         html = img(GOOD) + f"<IMG width=8 SRC='{GOOD}' alt='original'>" + img(OTHER)
@@ -162,7 +220,8 @@ class StepikBackfillTests(TransactionTestCase):
                         yield result
 
                 self.downloads.side_effect = racing_download
-                self.assertEqual(self.run_reviews(review)[0].status, 'conflicted')
+                outcome, = self.run_reviews(review)
+                self.assertEqual((outcome.status, outcome.reason), ('conflicted', 'block-changed'))
                 current = Block.objects.get(pk=block.pk)
                 self.assertNotIn('/stepik-images/', current.content['html'])
                 if number == 1:

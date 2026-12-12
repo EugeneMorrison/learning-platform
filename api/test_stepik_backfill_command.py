@@ -1,3 +1,4 @@
+from codecs import BOM_UTF8
 from contextlib import contextmanager
 from copy import deepcopy
 from io import StringIO
@@ -123,6 +124,37 @@ class BackfillCommandTests(TransactionTestCase):
         for args in ([], ['--course', str(self.course.pk)], ['--manifest', str(self.path)]):
             with self.subTest(args=args), self.assertRaises(CommandError):
                 call_command('backfill_stepik_images', *args, stdout=StringIO())
+
+    def test_utf8_manifest_with_and_without_bom(self):
+        block = self.block(GOOD)
+        raw = json.dumps(self.manifest(block)).encode('utf-8')
+        for prefix in (b'', BOM_UTF8):
+            with self.subTest(prefix=prefix):
+                self.path.write_bytes(prefix + raw)
+                self.assertEqual(self.run_manifest()['outcomes'][0]['reason'], 'dry-run')
+        self.download.assert_not_called()
+        self.assertEqual(self.run_manifest(apply=True)['counts']['applied'], 1)
+
+    def test_bom_preserves_strict_parsing_and_counts_toward_byte_limit(self):
+        manifest = self.manifest(self.block(GOOD))
+        raw = BOM_UTF8 + json.dumps(manifest).encode('utf-8')
+        self.path.write_bytes(raw)
+        with patch.object(backfill_manifest, 'MAX_MANIFEST_BYTES', len(raw)):
+            self.assertEqual(self.run_manifest()['outcomes'][0]['reason'], 'dry-run')
+        with patch.object(backfill_manifest, 'MAX_MANIFEST_BYTES', len(raw) - 1):
+            self.assertEqual(self.run_manifest(code=2)['error'], 'manifest-too-large')
+        invalid = (
+            (b'{"secret-query": 1, "secret-query": 2}', 'duplicate-json-key'),
+            (b'{"secret-query":', 'malformed-json'),
+            (b'\xff', 'malformed-json'),
+            (BOM_UTF8 + b'{}', 'malformed-json'),
+            (json.dumps({**manifest, 'secret-query': True}).encode('utf-8'), 'invalid-manifest-structure'),
+        )
+        for payload, reason in invalid:
+            with self.subTest(reason=reason):
+                self.path.write_bytes(BOM_UTF8 + payload)
+                self.assertEqual(self.run_manifest(apply=True, code=2)['error'], reason)
+        self.download.assert_not_called()
 
     def test_strict_manifest_rejects_malformed_unapproved_and_unsupported_entries(self):
         valid = self.manifest(self.block(GOOD))

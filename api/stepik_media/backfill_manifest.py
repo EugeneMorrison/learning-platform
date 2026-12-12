@@ -61,7 +61,7 @@ def _read_document(path):
     if len(raw) > MAX_MANIFEST_BYTES:
         raise ManifestError('manifest-too-large')
     try:
-        return json.loads(raw.decode('utf-8'), object_pairs_hook=_strict_object)
+        return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_strict_object)
     except ManifestError:
         raise
     except (ValueError, RecursionError):
