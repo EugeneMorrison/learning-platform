@@ -602,6 +602,80 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
         card.wait_for()
         return content
 
+    def test_saved_rich_text_round_trip_and_math_rendering(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from playwright.sync_api import expect
+
+        inline_math = 'x^2'
+        block_math = r'\frac{1}{2}'
+        table = (
+            '<table><tbody><tr><th colspan="2"><p>Key</p></th>'
+            '<td rowspan="2"><p>Value</p></td></tr>'
+            '<tr><td><p>First</p></td><td><p>Second</p></td></tr></tbody></table>'
+        )
+        html = theory_fixture()['block']['text'].replace('<h2>', '<h2 style="text-align: center">')
+        html = html.replace(TABLE, table) + (
+            '<h5>Details</h5><p style="text-align: right"><strong>Bold</strong> <em>Italic</em> '
+            '<u>Underlined</u> <s>Struck</s> <code>value</code> '
+            f'<span data-type="inline-math" data-latex="{inline_math}"></span></p>'
+            '<ul><li><p>Bullet</p></li></ul><ol start="3"><li><p>Numbered</p></li></ol>'
+            f'<div data-type="block-math" data-latex="{block_math}" data-align="right"></div>'
+        )
+
+        def create_text_block():
+            return Block.objects.create(lesson=Lesson.objects.get(), type='TEXT', order_index=1,
+                                        content={'html': html})
+
+        with self.author_editor() as page, ThreadPoolExecutor(max_workers=1) as pool:
+            block = pool.submit(create_text_block).result()
+            page.reload()
+            card = page.locator(f'#edit-block-{block.pk}')
+            editor = card.locator('.tiptap')
+            expect(editor.locator('[data-type="inline-math"] .katex')).to_be_visible()
+            expect(editor.locator('[data-type="block-math"][data-align="right"] .katex-display')).to_be_visible()
+            editor.locator('h2').click()
+            page.keyboard.press('End')
+            page.keyboard.insert_text(' edited')
+            saved = self.save_and_reload(page, card, block.pk)
+
+            document = BeautifulSoup(saved['html'], 'html.parser')
+            expected_text = {
+                'h2[style*="text-align: center"]': 'Example edited',
+                'h5': 'Details',
+                'pre > code': 'print(3)',
+                'a[href="https://example.org/guide"]': 'Guide',
+                'p[style*="text-align: right"] strong': 'Bold',
+                'p > em': 'Italic',
+                'p > u': 'Underlined',
+                'p > s': 'Struck',
+                'p > code': 'value',
+                'ul > li': 'Bullet',
+                'ol[start="3"] > li': 'Numbered',
+                'th[colspan="2"]': 'Key',
+                'td[rowspan="2"]': 'Value',
+            }
+            for selector, text in expected_text.items():
+                with self.subTest(selector=selector):
+                    element = document.select_one(selector)
+                    self.assertIsNotNone(element)
+                    self.assertEqual(element.get_text(), text)
+                    expect(editor.locator(selector)).to_have_text(text)
+
+            for selector, latex in [
+                ('span[data-type="inline-math"]', inline_math),
+                ('div[data-type="block-math"][data-align="right"]', block_math),
+            ]:
+                element = document.select_one(selector)
+                self.assertIsNotNone(element)
+                self.assertEqual(element['data-latex'], latex)
+                self.assertFalse(element.contents)
+
+            page.goto(page.url.removesuffix('edit/'))
+            viewer = page.locator(f'#block-{block.pk}')
+            expect(viewer.locator('[data-type="inline-math"] .katex')).to_be_visible()
+            expect(viewer.locator('[data-type="block-math"][data-align="right"] .katex-display')).to_be_visible()
+
     def test_private_image_lifecycle_with_external_host_unavailable(self):
         from concurrent.futures import ThreadPoolExecutor
         from zipfile import ZipFile
