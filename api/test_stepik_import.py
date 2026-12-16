@@ -609,6 +609,7 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
 
         inline_math = 'x^2'
         block_math = r'\frac{1}{2}'
+        invalid_math = r'\frac{1}{'
         table = (
             '<table><tbody><tr><th colspan="2"><p>Key</p></th>'
             '<td rowspan="2"><p>Value</p></td></tr>'
@@ -621,6 +622,7 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
             f'<span data-type="inline-math" data-latex="{inline_math}"></span></p>'
             '<ul><li><p>Bullet</p></li></ul><ol start="3"><li><p>Numbered</p></li></ol>'
             f'<div data-type="block-math" data-latex="{block_math}" data-align="right"></div>'
+            f'<p><span data-type="inline-math" data-latex="{invalid_math}"></span></p>'
         )
 
         def create_text_block():
@@ -634,6 +636,7 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
             editor = card.locator('.tiptap')
             expect(editor.locator('[data-type="inline-math"] .katex')).to_be_visible()
             expect(editor.locator('[data-type="block-math"][data-align="right"] .katex-display')).to_be_visible()
+            expect(editor.locator('.katex-error')).to_have_text(invalid_math)
             editor.locator('h2').click()
             page.keyboard.press('End')
             page.keyboard.insert_text(' edited')
@@ -663,18 +666,105 @@ class StepikEditorBrowserTests(StaticLiveServerTestCase):
                     expect(editor.locator(selector)).to_have_text(text)
 
             for selector, latex in [
-                ('span[data-type="inline-math"]', inline_math),
+                ('p > span[data-type="inline-math"]', inline_math),
                 ('div[data-type="block-math"][data-align="right"]', block_math),
             ]:
                 element = document.select_one(selector)
                 self.assertIsNotNone(element)
                 self.assertEqual(element['data-latex'], latex)
                 self.assertFalse(element.contents)
+            expect(editor.locator('.katex-error')).to_have_text(invalid_math)
 
             page.goto(page.url.removesuffix('edit/'))
             viewer = page.locator(f'#block-{block.pk}')
             expect(viewer.locator('[data-type="inline-math"] .katex')).to_be_visible()
             expect(viewer.locator('[data-type="block-math"][data-align="right"] .katex-display')).to_be_visible()
+            expect(viewer.locator('.katex-error')).to_have_text(invalid_math)
+
+    def test_formula_dialog_layout_accessibility_and_local_assets(self):
+        from playwright.sync_api import expect
+
+        gated_math = r'\href{https://example.org/math-link}{x} + \htmlClass{math-trust-marker}{y}'
+        wide_math = r'\frac{1}{2}' + '\n  + ' + ' + '.join([r'x^{2}'] * 40)
+
+        def assert_untrusted(output):
+            expect(output.locator('.katex')).to_be_visible()
+            expect(output.locator('a, .math-trust-marker')).to_have_count(0)
+
+        def assert_wide_formula(output):
+            expect(output.locator('.katex-display > .katex')).to_have_css('text-align', 'right')
+            math = output.locator('math')
+            expect(math).to_have_attribute('display', 'block')
+            self.assertTrue(math.evaluate('element => !element.closest("[aria-hidden=true]")'))
+            self.assertEqual(math.locator('annotation[encoding="application/x-tex"]').text_content(), wide_math)
+            expect(output.locator('.katex-html')).to_have_attribute('aria-hidden', 'true')
+            expect(output.locator('.katex-mathml')).to_have_css('position', 'absolute')
+            expect(output).to_have_css('overflow-x', 'auto')
+            self.assertGreater(output.evaluate('element => { element.scrollLeft = element.scrollWidth; '
+                                               'return element.scrollLeft; }'), 0)
+
+        with self.author_editor() as page:
+            page.set_viewport_size({'width': 760, 'height': 900})
+            page.route('https://**/*', lambda route: route.abort())
+            assets = {'stylesheet': set(), 'font': set()}
+
+            def record_assets(response):
+                kind = response.request.resource_type
+                if kind in assets and response.ok:
+                    assets[kind].add(response.url)
+
+            page.on('response', record_assets)
+            page.reload()
+            block_id, card = self.import_in_editor(page, theory_fixture(), 'TEXT')
+            editor = card.locator('.tiptap')
+            formula_button = card.get_by_role('button', name='∑ Формула', exact=True)
+            editor.locator('h2').click()
+            page.keyboard.press('End')
+            formula_button.click()
+            dialog = page.get_by_role('dialog', name='Новая формула')
+            field = dialog.get_by_label('Формула в LaTeX')
+            preview = dialog.locator('#formula-dialog-preview')
+            insert = dialog.get_by_role('button', name='Вставить', exact=True)
+
+            field.fill(r'\frac{1}{')
+            expect(field).to_have_attribute('aria-invalid', 'true')
+            expect(preview).to_have_attribute('aria-live', 'polite')
+            expect(dialog.get_by_role('alert')).to_be_visible()
+            expect(insert).to_be_disabled()
+
+            field.fill(gated_math)
+            assert_untrusted(preview)
+            insert.click()
+            assert_untrusted(editor.locator('[data-type="inline-math"]'))
+
+            formula_button.click()
+            field.fill(r'\sqrt{x^2}')
+            for label, align in [('слева', 'left'), ('по центру', 'center'), ('справа', 'right')]:
+                dialog.get_by_role('radio', name=f'Отдельной строкой, {label}').check()
+                expect(preview.locator('.katex-display > .katex')).to_have_css('text-align', align)
+            page.evaluate('document.fonts.ready')
+            self.assertLessEqual(preview.evaluate('element => element.scrollWidth - element.clientWidth'), 1)
+
+            field.fill(wide_math)
+            assert_wide_formula(preview)
+            insert.click()
+            saved = self.save_and_reload(page, card, block_id)
+            document = BeautifulSoup(saved['html'], 'html.parser')
+            self.assertEqual(document.select_one('[data-type="inline-math"]')['data-latex'], gated_math)
+            self.assertEqual(document.select_one('[data-type="block-math"][data-align="right"]')['data-latex'],
+                             wide_math)
+            assert_wide_formula(editor.locator('[data-type="block-math"][data-align="right"]'))
+            assert_untrusted(editor.locator('[data-type="inline-math"]'))
+
+            page.goto(page.url.removesuffix('edit/'))
+            viewer = page.locator(f'#block-{block_id}')
+            assert_wide_formula(viewer.locator('[data-type="block-math"][data-align="right"]'))
+            assert_untrusted(viewer.locator('[data-type="inline-math"]'))
+            self.assertTrue(page.evaluate('document.fonts.ready.then(fonts => [...fonts].some('
+                                          'font => font.family.startsWith("KaTeX_") && font.status === "loaded"))'))
+            prefix = f'{self.live_server_url}/static/assets/'
+            self.assertTrue(any(url.startswith(prefix) and url.endswith('.css') for url in assets['stylesheet']))
+            self.assertTrue(any(url.startswith(prefix + 'KaTeX_') for url in assets['font']))
 
     def test_private_image_lifecycle_with_external_host_unavailable(self):
         from concurrent.futures import ThreadPoolExecutor
