@@ -258,3 +258,71 @@ The transferred fixture is unchanged from the successful Linux run.
    restore script with the verified pre-cutover backup and compatible old web
    image. Verify health, existing course progress and private data access before
    reopening ingress. Retain the restore safety snapshot and the original backup.
+
+## Phase One maintenance closure
+
+**PASS on 17 December 2026.** This release updated the existing editor and
+mathematics dependencies. The separate Stage F pilot closure is recorded at
+`d802b678fc67882ede8f0dfbf8f9e8b58aeb518e` on `release/diagnostics-a4.2`.
+
+| Milestone | Result |
+| --- | --- |
+| M1 | Established the production baseline `835a7e5ae2963f50d1c7aafaed593451673babf6` and the dependency review scope. The baseline pins TipTap 3.26.0 and KaTeX 0.16.47. The raw M1 audit was unavailable during M3.1. |
+| M2.1 | Aligned TipTap at 3.31.4. The TipTap-only checkpoint is `8242a2cde139c3c9710e14d0bcbb8cd4a10f901d`. The Linux build, 67 focused frontend tests, and browser checks passed. |
+| M2.2 | Updated KaTeX to 0.18.2 at `1e80997b68e5f129dc1fbf196ba4a41446d6b259`. The Linux build, 67 focused frontend tests, and saved-formula and local-asset browser checks passed. |
+| M3 | Built the production-equivalent image and verified 59 bundled KaTeX fonts. All 160 frontend tests passed. The Windows backend run reported 133 tests and 15 skips, and the isolated Docker run reported 43 tests and one skip, with zero failures. Synthetic editor, learner, offline MHTML and learner STEP ZIP checks passed. Both rollback checkpoints rendered the exact candidate-saved fixture HTML. The reviewed artifacts and SHA-256 manifest are in the operator's local release evidence directory. |
+| M3.1 | Assessed seven residual advisories and issued a conditional go with the Django static delivery architecture and the restrictions below. |
+| M4.1–M4.2 | Verified production readiness and the recovery point, published the maintenance branch, and replaced only `web`. The existing nginx container was gracefully reloaded. The runner and named application volumes were preserved. |
+| M4.3 | Fresh restricted reports confirmed the candidate checkout and three running services after cutover. Public HTTPS returned status `ok`, the production JS and CSS matched the M3 SHA-256 hashes, and public Chrome navigation passed. Authenticated acceptance then passed on the two designated fixtures. |
+
+### Production cutover and acceptance
+
+- The deployed revision is `1e80997b68e5f129dc1fbf196ba4a41446d6b259`
+  on `release/stepik-phase-one-maintenance`. Cutover began at Unix epoch
+  `1797525170` (16:32:50 UTC on 17 December 2026). The verified web image is
+  `sha256:facf683d5eeb20cf26cdf2c8959775efa7be3d55e63017d7da6ea5c0d7c5f6ef`.
+  The operator recorded four startup HTTP 502 responses, status `ok` on the
+  fifth attempt, and successful migration and container identity checks.
+- The post-cutover revision, services and health reports were generated at
+  16:35:15, 16:35:25 and 16:36:35 UTC. The selected snapshot
+  `auto_2026-12-16_210001Z` was still verified in the backup report. The
+  operator independently verified a matching off-server copy before cutover.
+- The technical fixture had two `inlineMath` nodes. The author saved and
+  reloaded an appended temporary block with bold text and a `blockMath`
+  formula. The enrolled learner rendered both math modes, the table and the
+  uploaded image, and loaded KaTeX Main and Math fonts from the same origin.
+  Removing the temporary block restored the exact original block IDs, order,
+  timestamps and content on reload.
+- In the read-only imported lesson, the `hypot(a, b)` triangle returned HTTP
+  200 as a same-origin private PNG and decoded at 815 × 488 pixels. It
+  rendered from a browser blob with zero Stepik requests observed. The
+  separate mathematics import investigation remains open.
+- Code rollback targets `835a7e5ae2963f50d1c7aafaed593451673babf6` and the
+  captured web image `sha256:7714b9364b6ea7dd8f5cfafd45deafbb8902ae3366d908420f9e201a66be0055`,
+  retained as `learning-platform-web:rollback-835a7e5-Dy7khqOt`. The VPS
+  release record is `/root/uchebus-m4.2.Dy7khqOt`. Use the reviewed code
+  rollback with the existing volumes. Any data restore requires separate
+  approval and review of writes since the chosen snapshot.
+
+### Deferred security and operational work
+
+- Retain Django static delivery and browser Data Mode for Router/DOM 7.18.4.
+  Reassess the two deferred Router advisories before Framework SSR or RSC.
+  The smallest paired update is 7.18.5.
+  [SSR route discovery](https://github.com/advisories/GHSA-2rq8-3rm6-2w8f) ·
+  [Framework decoder](https://github.com/advisories/GHSA-qhgm-jj2j-75wj)
+- Keep Vite dev servers and test tooling off untrusted networks. Keep Vite
+  bound to loopback and avoid LAN forwarding, proxies and tunnels until
+  Vite 8.3.7 is installed. Track that update separately. The existing Vite
+  chunk-size warning also remains open.
+  [Vite advisory](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)
+- Track `cross-spawn` 7.1.1 separately to cover all three Windows advisories.
+  Keep Windows ESLint command and path inputs trusted. Defer `semver` 6.3.1
+  while tooling ranges come from trusted inputs. The compatible fix is 6.3.2.
+  [Batch command injection](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) ·
+  [Argument injection](https://github.com/advisories/GHSA-m6qr-m48x-3xhh) ·
+  [Command resolution](https://github.com/advisories/GHSA-w3gc-668g-rf8f) ·
+  [Range parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
+- Verify Windows SSH-agent readiness after sign-in or reboot. Independently
+  recheck the encrypted off-server recovery destination when available. The
+  cutover used the separately verified private off-server copy.
